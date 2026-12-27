@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync dependencies (including dev extras)
+        run: uv sync --extra dev
+
+      - name: Run offline pytest suite
+        run: uv run pytest -v
+
+  frontend-and-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Type-check and build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Verify offline bundle and built-in skins
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          dist = Path("frontend/dist")
+          texts = [p.read_text(encoding="utf-8", errors="ignore") for p in dist.rglob("*") if p.suffix in {".html", ".js", ".css"}]
+          joined = "\n".join(texts)
+
+          cdns = ("cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "fonts.googleapis.com", "fonts.gstatic.com")
+          hits = [c for c in cdns if c in joined]
+          assert not hits, f"Unexpected external CDN references: {hits}"
+
+          for skin in ("outlook", "feishu", "wps"):
+              assert skin in joined, f"Missing built-in skin in dist bundle: {skin}"
+
+          print("Bundle verified: zero external CDNs and all 3 built-in skins present.")
+          PY
+
+      - name: Validate start.sh syntax and line endings
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          raw = Path("start.sh").read_bytes()
+          assert b"\r" not in raw, "start.sh contains CR bytes (must be LF)"
+          PY
+          bash -n start.sh

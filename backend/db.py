@@ -1,0 +1,374 @@
+"""SQLite WAL database layer, schema initialization, config-driven seeding, and serializers."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from backend import config as cfg
+
+DEFAULT_SETTINGS: dict[str, str] = {
+    "active_skin": "outlook",
+    "alias_mode": "false",
+    "auto_sync_on_startup": "false",
+    "last_non_wechat_sync": "",
+    "last_wechat_sync": "",
+}
+
+FALLBACK_CLIP_SOURCE: dict[str, Any] = {
+    "id": "clip_web",
+    "platform": "clip",
+    "name": "单篇精选剪藏",
+    "alias": "专题参考资料",
+    "handle": "单篇链接/摘录",
+    "email": "clip@archive.local",
+    "url": "",
+    "config": {"manual_only": True},
+    "enabled": True,
+}
+
+
+def _resolve_db_path(db_path: Path | None) -> Path:
+    return db_path if db_path is not None else cfg.DB_PATH
+
+
+def _normalize_source_entry(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    src_id = str(raw.get("id") or "").strip()
+    platform = str(raw.get("platform") or "").strip()
+    name = str(raw.get("name") or "").strip()
+    if not src_id or not platform or not name:
+        return None
+    config_val = raw.get("config")
+    if not isinstance(config_val, dict):
+        config_val = {}
+    return {
+        "id": src_id,
+        "platform": platform,
+        "name": name,
+        "alias": str(raw.get("alias") or name).strip(),
+        "handle": str(raw.get("handle") or "").strip(),
+        "email": str(raw.get("email") or "feed@digest.local").strip(),
+        "url": str(raw.get("url") or "").strip(),
+        "config": config_val,
+        "enabled": bool(raw.get("enabled", True)),
+    }
+
+
+def _read_sources_json(path: Path) -> list[dict[str, Any]]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    if isinstance(payload, dict):
+        items = payload.get("sources")
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        return []
+    if not isinstance(items, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        entry = _normalize_source_entry(item)
+        if entry is not None:
+            normalized.append(entry)
+    return normalized
+
+
+def load_seed_sources(sources_path: Path | None = None) -> list[dict[str, Any]]:
+    """Load initial subscription sources by priority:
+
+    1. Explicit sources_path argument (if provided and exists)
+    2. LOOKBUSY_SOURCES_FILE (or legacy WORKFEED_SOURCES_FILE) environment variable (if set and file exists)
+    3. config/sources.local.json (git-ignored personal subscriptions)
+    4. config/sources.example.json (public generic demo sources)
+    5. Built-in FALLBACK_CLIP_SOURCE
+    """
+    candidates: list[Path] = []
+    if sources_path is not None:
+        candidates.append(sources_path)
+    env_file = (
+        os.environ.get("LOOKBUSY_SOURCES_FILE")
+        or os.environ.get("WORKFEED_SOURCES_FILE")
+        or ""
+    ).strip()
+    if env_file:
+        candidates.append(Path(env_file))
+    candidates.append(cfg.LOCAL_SOURCES_PATH)
+    candidates.append(cfg.EXAMPLE_SOURCES_PATH)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            loaded = _read_sources_json(candidate)
+            if loaded:
+                return loaded
+    return [dict(FALLBACK_CLIP_SOURCE)]
+
+
+def get_conn(db_path: Path | None = None) -> sqlite3.Connection:
+    target = _resolve_db_path(db_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target), timeout=15.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def init_db(db_path: Path | None = None) -> None:
+    conn = get_conn(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sources (
+                id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                name TEXT NOT NULL,
+                alias TEXT NOT NULL,
+                handle TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT 'feed@digest.local',
+                url TEXT NOT NULL DEFAULT '',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_synced_at TEXT DEFAULT '',
+                last_error TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS articles (
+                id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                platform TEXT NOT NULL,
+                external_id TEXT DEFAULT '',
+                url TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                content_text TEXT NOT NULL DEFAULT '',
+                content_blocks_json TEXT NOT NULL DEFAULT '[]',
+                images_json TEXT NOT NULL DEFAULT '[]',
+                image_count INTEGER NOT NULL DEFAULT 0,
+                word_count INTEGER NOT NULL DEFAULT 0,
+                published_at TEXT NOT NULL DEFAULT '',
+                fetched_at TEXT NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_articles_pub
+                ON articles(published_at DESC, fetched_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_articles_src_pub
+                ON articles(source_id, published_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_articles_platform_pub
+                ON articles(platform, published_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_articles_read_pub
+                ON articles(is_read, published_at DESC);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT DEFAULT '',
+                status TEXT NOT NULL,
+                added_count INTEGER NOT NULL DEFAULT 0,
+                detail_json TEXT NOT NULL DEFAULT '{}'
+            );
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def seed_default_data(
+    db_path: Path | None = None,
+    sources_path: Path | None = None,
+) -> None:
+    conn = get_conn(db_path)
+    try:
+        for k, v in DEFAULT_SETTINGS.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                (k, v),
+            )
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'seeded_v1'"
+        ).fetchone()
+        if not row:
+            ts = cfg.now_local_str()
+            for s in load_seed_sources(sources_path):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO sources
+                        (id, platform, name, alias, handle, email, url, config_json, enabled, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        s["id"],
+                        s["platform"],
+                        s["name"],
+                        s["alias"],
+                        s["handle"],
+                        s["email"],
+                        s["url"],
+                        json.dumps(s["config"], ensure_ascii=False),
+                        1 if s.get("enabled", True) else 0,
+                        ts,
+                    ),
+                )
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('seeded_v1', '1')"
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def export_sources_to_file(
+    output_path: Path | None = None,
+    db_path: Path | None = None,
+) -> Path:
+    """Export current SQLite sources into a portable JSON config file."""
+    target = output_path if output_path is not None else cfg.LOCAL_SOURCES_PATH
+    conn = get_conn(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, platform, name, alias, handle, email, url, config_json, enabled
+            FROM sources
+            ORDER BY rowid ASC
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    sources = [
+        {
+            "id": r["id"],
+            "platform": r["platform"],
+            "name": r["name"],
+            "alias": r["alias"],
+            "handle": r["handle"] or "",
+            "email": r["email"] or "feed@digest.local",
+            "url": r["url"] or "",
+            "config": _safe_json_loads(r["config_json"], {}),
+            "enabled": bool(r["enabled"]),
+        }
+        for r in rows
+    ]
+    payload = {"version": 1, "sources": sources}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return target
+
+
+def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    out = dict(DEFAULT_SETTINGS)
+    for r in rows:
+        if r["key"] != "seeded_v1":
+            out[r["key"]] = r["value"]
+    return out
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        (key, str(value)),
+    )
+
+
+def _safe_json_loads(raw: str | None, fallback: Any) -> Any:
+    if not raw:
+        return fallback
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return fallback
+
+
+def serialize_source(
+    row: sqlite3.Row,
+    counts: dict[str, tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    total, unread = (counts or {}).get(row["id"], (0, 0))
+    return {
+        "id": row["id"],
+        "platform": row["platform"],
+        "name": row["name"],
+        "alias": row["alias"],
+        "handle": row["handle"] or "",
+        "email": row["email"] or "feed@digest.local",
+        "url": row["url"] or "",
+        "config": _safe_json_loads(row["config_json"], {}),
+        "enabled": bool(row["enabled"]),
+        "last_synced_at": row["last_synced_at"] or "",
+        "last_error": row["last_error"] or "",
+        "created_at": row["created_at"] or "",
+        "article_count": total,
+        "unread_count": unread,
+    }
+
+
+def serialize_article(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "source_id": row["source_id"],
+        "platform": row["platform"],
+        "external_id": row["external_id"] or "",
+        "url": row["url"],
+        "title": row["title"],
+        "author": row["author"] or "",
+        "summary": row["summary"] or "",
+        "content_text": row["content_text"] or "",
+        "content_blocks": _safe_json_loads(row["content_blocks_json"], []),
+        "images": _safe_json_loads(row["images_json"], []),
+        "image_count": int(row["image_count"] or 0),
+        "word_count": int(row["word_count"] or 0),
+        "published_at": row["published_at"] or "",
+        "fetched_at": row["fetched_at"] or "",
+        "is_read": bool(row["is_read"]),
+        "is_starred": bool(row["is_starred"]),
+    }
+
+
+def _main() -> None:
+    parser = argparse.ArgumentParser(description="LookBusy Reader database utilities")
+    sub = parser.add_subparsers(dest="command", required=True)
+    exp = sub.add_parser("export-local", help="Export SQLite sources to JSON config")
+    exp.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Destination path (default: config/sources.local.json)",
+    )
+    exp.add_argument(
+        "--db",
+        type=Path,
+        default=None,
+        help="Source SQLite database path (default: data/workfeed.db)",
+    )
+    args = parser.parse_args()
+    if args.command == "export-local":
+        out = export_sources_to_file(output_path=args.output, db_path=args.db)
+        print(f"Exported sources to: {out}")
+
+
+if __name__ == "__main__":
+    _main()

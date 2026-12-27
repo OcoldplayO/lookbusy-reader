@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.env
+/preview/
+config/sources.local.json
+data/
+frontend/node_modules/
+frontend/dist/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "demo_github_blog",
+      "platform": "blog",
+      "name": "GitHub Blog",
+      "alias": "工程实践与平台动态",
+      "handle": "RSS",
+      "email": "github-blog@digest.local",
+      "url": "https://github.blog/",
+      "config": {
+        "rss_url": "https://github.blog/feed/",
+        "fetch_fulltext": false
+      },
+      "enabled": true
+    },
+    {
+      "id": "demo_python_blog",
+      "platform": "blog",
+      "name": "Python Insider",
+      "alias": "Python 官方发布简报",
+      "handle": "RSS",
+      "email": "python@digest.local",
+      "url": "https://blog.python.org/",
+      "config": {
+        "rss_url": "https://blog.python.org/feeds/posts/default?alt=rss",
+        "fetch_fulltext": false
+      },
+      "enabled": true
+    },
+    {
+      "id": "clip_web",
+      "platform": "clip",
+      "name": "单篇精选剪藏",
+      "alias": "专题参考资料",
+      "handle": "单篇链接/摘录",
+      "email": "clip@archive.local",
+      "url": "",
+      "config": {
+        "manual_only": true
+      },
+      "enabled": true
+    }
+  ]
+}
