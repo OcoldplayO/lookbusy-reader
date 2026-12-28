@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { api, apiUrl } from '../api';
+import {
+  createOrUpdateDesktopShortcut,
+  getDesktopShortcutStatus,
+  isDesktopApp,
+  syncCloseBehavior,
+  type DesktopShortcutStatus,
+} from '../desktop';
 import type { SkinMeta } from '../skins/types';
-import type { Article, Platform, Settings, SkinOverride, Source } from '../types';
+import type { Article, CloseBehavior, Platform, Settings, SkinOverride, Source } from '../types';
 import { platformLabel, sourceStrategyText } from '../utils/format';
 import { IconClose, IconTrash } from './Icons';
 
@@ -71,6 +78,14 @@ export const ManageModal: React.FC<ManageModalProps> = ({
   const [savingAppearance, setSavingAppearance] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
 
+  // Desktop client behavior & shortcut form
+  const [shortcutName, setShortcutName] = useState('办公助手');
+  const [syncShortcut, setSyncShortcut] = useState(true);
+  const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>('ask');
+  const [shortcutStatus, setShortcutStatus] = useState<DesktopShortcutStatus | null>(null);
+  const [syncingShortcut, setSyncingShortcut] = useState(false);
+  const desktopMode = isDesktopApp();
+
   const [errorMsg, setErrorMsg] = useState('');
 
   const syncOverrideDraft = (skinId: string, rawOverrides?: string) => {
@@ -92,9 +107,32 @@ export const ManageModal: React.FC<ManageModalProps> = ({
       setAliasDrafts(drafts);
       setEditSkinId(activeSkinId);
       syncOverrideDraft(activeSkinId, settings.skin_overrides);
+      const nextShortcutName = settings.desktop_shortcut_name || '办公助手';
+      const nextSyncShortcut = settings.sync_desktop_shortcut !== 'false';
+      const rawClose = (settings.close_behavior || 'ask').toLowerCase();
+      const nextClose: CloseBehavior =
+        rawClose === 'tray' || rawClose === 'exit' ? rawClose : 'ask';
+      setShortcutName(nextShortcutName);
+      setSyncShortcut(nextSyncShortcut);
+      setCloseBehavior(nextClose);
+      if (desktopMode) {
+        void getDesktopShortcutStatus(nextShortcutName).then((st) => {
+          setShortcutStatus(st);
+        });
+      }
       setPreviewNonce((n) => n + 1);
     }
-  }, [open, initialTab, sources, activeSkinId, settings.skin_overrides]);
+  }, [
+    open,
+    initialTab,
+    sources,
+    activeSkinId,
+    settings.skin_overrides,
+    settings.desktop_shortcut_name,
+    settings.sync_desktop_shortcut,
+    settings.close_behavior,
+    desktopMode,
+  ]);
 
   if (!open) return null;
 
@@ -199,14 +237,55 @@ export const ManageModal: React.FC<ManageModalProps> = ({
       } else {
         delete nextMap[editSkinId];
       }
-      const updated = await api.patchSettings({ skin_overrides: nextMap });
+      const updated = await api.patchSettings({
+        skin_overrides: nextMap,
+        desktop_shortcut_name: shortcutName.trim() || '办公助手',
+        sync_desktop_shortcut: syncShortcut,
+        close_behavior: closeBehavior,
+      });
       onSettingsUpdated(updated);
+      setShortcutName(updated.desktop_shortcut_name || '办公助手');
+      await syncCloseBehavior(closeBehavior);
+      if (desktopMode) {
+        const st = await getDesktopShortcutStatus(updated.desktop_shortcut_name || '办公助手');
+        setShortcutStatus(st);
+      }
       setPreviewNonce((n) => n + 1);
-      onToast('已保存当前皮肤外观配置（仅本地生效）');
+      onToast('已保存外观与桌面配置（仅本地生效）');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingAppearance(false);
+    }
+  };
+
+  const handleCreateOrRefreshShortcut = async () => {
+    setErrorMsg('');
+    setSyncingShortcut(true);
+    try {
+      const targetName = shortcutName.trim() || '办公助手';
+      const updated = await api.patchSettings({
+        desktop_shortcut_name: targetName,
+        sync_desktop_shortcut: syncShortcut,
+      });
+      onSettingsUpdated(updated);
+      const savedName = updated.desktop_shortcut_name || '办公助手';
+      setShortcutName(savedName);
+      const map = parseOverrides(updated.skin_overrides);
+      const activeOverride = map[activeSkinId] || {};
+      const st = await createOrUpdateDesktopShortcut({
+        skinId: activeSkinId,
+        customIconPath: activeOverride.icon_path || '',
+        shortcutName: savedName,
+      });
+      if (st) {
+        setShortcutStatus(st);
+        onToast(`已同步桌面快捷方式：${st.name}.lnk`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingShortcut(false);
     }
   };
 
@@ -594,7 +673,7 @@ export const ManageModal: React.FC<ManageModalProps> = ({
               </div>
 
               <div className="field">
-                <label>本地自定义图标路径（支持 .ico / .png / .svg，≤ 2 MB）</label>
+                <label>本地自定义图标路径（桌面客户端支持 .ico / .png，≤ 2 MB；浏览器亦支持 .svg）</label>
                 <input
                   className="input"
                   placeholder="例如：D:\Icons\my_office.ico（留空使用内置原创图标）"
@@ -603,14 +682,112 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                 />
               </div>
 
-              <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+              <div
+                style={{
+                  marginTop: 18,
+                  paddingTop: 14,
+                  borderTop: '1px solid var(--border, #e5e7eb)',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 600,
+                    marginBottom: 10,
+                    color: '#1e293b',
+                  }}
+                >
+                  桌面客户端行为与快捷方式
+                </div>
+
+                <div className="field">
+                  <label>桌面快捷方式名称（切皮肤时保持固定，仅原地替换图标防止位置乱跳）</label>
+                  <input
+                    className="input"
+                    placeholder="办公助手"
+                    value={shortcutName}
+                    onChange={(e) => setShortcutName(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label>点击窗口右上角关闭按钮（×）时</label>
+                  <select
+                    className="select"
+                    value={closeBehavior}
+                    onChange={(e) => setCloseBehavior(e.target.value as CloseBehavior)}
+                  >
+                    <option value="ask">每次弹窗询问</option>
+                    <option value="tray">隐藏到系统托盘</option>
+                    <option value="exit">直接退出程序</option>
+                  </select>
+                </div>
+
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12.5,
+                    color: '#334155',
+                    cursor: 'pointer',
+                    marginBottom: 10,
+                    userSelect: 'none',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={syncShortcut}
+                    onChange={(e) => setSyncShortcut(e.target.checked)}
+                  />
+                  切换皮肤或更新自定义图标时自动同步桌面快捷方式图标
+                </label>
+
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    fontSize: 12,
+                    color: '#475569',
+                    lineHeight: 1.6,
+                    marginBottom: 10,
+                  }}
+                >
+                  全局老板键：<code>Alt+Q</code> 可一键隐藏或唤起主窗口；窗口内按{' '}
+                  <code>Esc</code> 切换伪装页面。
+                  {desktopMode && shortcutStatus && (
+                    <div style={{ marginTop: 4 }}>
+                      当前桌面状态：
+                      {shortcutStatus.exists
+                        ? `已关联「${shortcutStatus.name}.lnk」`
+                        : '尚未在桌面创建快捷方式'}
+                    </div>
+                  )}
+                </div>
+
+                {desktopMode && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleCreateOrRefreshShortcut}
+                    disabled={syncingShortcut}
+                    style={{ marginBottom: 4 }}
+                  >
+                    {syncingShortcut ? '同步中…' : '创建 / 刷新桌面快捷方式'}
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-primary"
                   onClick={handleSaveAppearance}
                   disabled={savingAppearance}
                 >
-                  {savingAppearance ? '保存中…' : '保存当前皮肤外观'}
+                  {savingAppearance ? '保存中…' : '保存外观与桌面配置'}
                 </button>
                 <button
                   type="button"

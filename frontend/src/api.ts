@@ -139,6 +139,8 @@ export const api = {
       alias_mode: string | boolean;
       skin_overrides: string | Record<string, SkinOverride>;
       sync_desktop_shortcut: string | boolean;
+      desktop_shortcut_name: string;
+      close_behavior: 'ask' | 'tray' | 'exit';
     }>,
   ) =>
     request<Settings>('/api/settings', {

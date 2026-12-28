@@ -48,12 +48,16 @@ export interface SkinOverride {
   icon_path?: string;
 }
 
+export type CloseBehavior = 'ask' | 'tray' | 'exit';
+
 export interface Settings {
   active_skin: string;
   alias_mode: string;
   auto_sync_on_startup: string;
   skin_overrides?: string;
   sync_desktop_shortcut?: string;
+  desktop_shortcut_name?: string;
+  close_behavior?: CloseBehavior | string;
   last_non_wechat_sync: string;
   last_wechat_sync: string;
 }

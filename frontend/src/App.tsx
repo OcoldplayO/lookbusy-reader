@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiUrl } from './api';
+import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { ManageModal } from './components/ManageModal';
 import { WeChatSyncModal } from './components/WeChatSyncModal';
+import {
+  executeCloseAction,
+  isDesktopApp,
+  openExternalUrl,
+  subscribeDesktopEvents,
+  syncCloseBehavior,
+  syncDesktopAppearance,
+} from './desktop';
 import { useKeyboardNav } from './hooks/useKeyboardNav';
 import { SKINS, getSkin, normalizeSkinId } from './skins';
-import type { Article, Settings, SkinOverride, Source } from './types';
+import type { Article, CloseBehavior, Settings, SkinOverride, Source } from './types';
 import { formatRelativeSync } from './utils/format';
 
 function parseSkinOverrides(raw?: string): Record<string, SkinOverride> {
@@ -27,12 +36,15 @@ export const App: React.FC = () => {
     auto_sync_on_startup: 'false',
     skin_overrides: '{}',
     sync_desktop_shortcut: 'true',
+    desktop_shortcut_name: '办公助手',
+    close_behavior: 'ask',
     last_non_wechat_sync: '',
     last_wechat_sync: '',
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [bossKey, setBossKey] = useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [mobileReading, setMobileReading] = useState(false);
   const [syncingNonWechat, setSyncingNonWechat] = useState(false);
   const [wechatModalOpen, setWechatModalOpen] = useState(false);
@@ -98,18 +110,20 @@ export const App: React.FC = () => {
 
   const unreadCount = useMemo(() => articles.filter((a) => !a.is_read).length, [articles]);
 
-  // Dynamic tab title & favicon matching active skin and local appearance overrides
+  // Dynamic tab title, favicon & native desktop appearance sync
   useEffect(() => {
     const ov = skinOverrides[activeSkin.meta.id];
     const customBossTitle = ov?.boss_title?.trim() || '';
     const customAppTitle = ov?.app_title?.trim() || '';
+    let resolvedTitle: string;
     if (bossKey && customBossTitle) {
-      document.title = customBossTitle;
+      resolvedTitle = customBossTitle;
     } else if (!bossKey && customAppTitle) {
-      document.title = unreadCount > 0 ? `(${unreadCount}) ${customAppTitle}` : customAppTitle;
+      resolvedTitle = unreadCount > 0 ? `(${unreadCount}) ${customAppTitle}` : customAppTitle;
     } else {
-      document.title = activeSkin.getDocumentTitle(unreadCount, bossKey);
+      resolvedTitle = activeSkin.getDocumentTitle(unreadCount, bossKey);
     }
+    document.title = resolvedTitle;
 
     const favEl = document.getElementById('wf-favicon') as HTMLLinkElement | null;
     if (favEl) {
@@ -122,7 +136,57 @@ export const App: React.FC = () => {
         favEl.href = 'data:image/svg+xml,' + encodeURIComponent(activeSkin.getFaviconSvg());
       }
     }
-  }, [activeSkin, skinOverrides, unreadCount, bossKey]);
+
+    if (isDesktopApp()) {
+      const tooltipBase =
+        (settings.desktop_shortcut_name || '').trim() || activeSkin.meta.shortLabel;
+      void syncDesktopAppearance({
+        skinId: activeSkin.meta.id,
+        title: resolvedTitle,
+        tooltip: unreadCount > 0 ? `${tooltipBase} (${unreadCount})` : tooltipBase,
+        customIconPath: ov?.icon_path?.trim() || '',
+        syncDesktopShortcut: settings.sync_desktop_shortcut !== 'false',
+        desktopShortcutName: settings.desktop_shortcut_name || '办公助手',
+      });
+    }
+  }, [
+    activeSkin,
+    skinOverrides,
+    unreadCount,
+    bossKey,
+    settings.sync_desktop_shortcut,
+    settings.desktop_shortcut_name,
+  ]);
+
+  // Keep Rust close-button preference aligned with persisted settings
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const raw = (settings.close_behavior || 'ask').toLowerCase();
+    const behavior: CloseBehavior = raw === 'tray' || raw === 'exit' ? raw : 'ask';
+    void syncCloseBehavior(behavior);
+  }, [settings.close_behavior]);
+
+  // Route external target="_blank" links to the system default browser in desktop mode
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const onDocClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      if (anchor.hasAttribute('download')) return;
+      const href = anchor.getAttribute('href') || '';
+      if (!/^https?:\/\//i.test(href)) return;
+      if (href.includes('/api/opml')) return;
+      if (anchor.target === '_blank' || event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        openExternalUrl(href).catch((err) => {
+          showToast(`打开外链失败: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+    };
+    document.addEventListener('click', onDocClick, true);
+    return () => document.removeEventListener('click', onDocClick, true);
+  }, [showToast]);
 
   const handleSelectArticle = useCallback(
     (id: string, openMobileReader = false) => {
@@ -258,12 +322,56 @@ export const App: React.FC = () => {
     visibleIdsRef.current = ids;
   }, []);
 
-  const modalOpen = wechatModalOpen || manageModal.open;
+  // Subscribe to native tray / close-confirmation events in desktop mode
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    let dispose: (() => void) | undefined;
+    subscribeDesktopEvents({
+      onCloseRequested: () => setCloseConfirmOpen(true),
+      onSwitchSkin: (skinId) => handleSwitchSkin(skinId),
+      onToggleBossKey: () => setBossKey((v) => !v),
+    }).then((fn) => {
+      dispose = fn;
+    });
+    return () => {
+      dispose?.();
+    };
+  }, [handleSwitchSkin]);
+
+  const handleCloseConfirm = useCallback(
+    async (action: 'tray' | 'exit', remember: boolean) => {
+      setCloseConfirmOpen(false);
+      if (remember) {
+        try {
+          const updated = await api.patchSettings({ close_behavior: action });
+          setSettings({
+            ...updated,
+            active_skin: normalizeSkinId(updated.active_skin || activeSkin.meta.id),
+          });
+          await syncCloseBehavior(action);
+        } catch (err) {
+          showToast(`保存关闭偏好失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      try {
+        await executeCloseAction(action);
+      } catch (err) {
+        showToast(`操作失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [activeSkin.meta.id, showToast],
+  );
+
+  const modalOpen = wechatModalOpen || manageModal.open || closeConfirmOpen;
 
   useKeyboardNav({
     bossKey,
     modalOpen,
     onEscape: () => {
+      if (closeConfirmOpen) {
+        setCloseConfirmOpen(false);
+        return;
+      }
       if (wechatModalOpen) {
         setWechatModalOpen(false);
         return;
@@ -287,7 +395,9 @@ export const App: React.FC = () => {
     },
     onOpenOrigin: () => {
       if (selectedArticle?.url?.startsWith('http')) {
-        window.open(selectedArticle.url, '_blank', 'noopener,noreferrer');
+        openExternalUrl(selectedArticle.url).catch((err) => {
+          showToast(`打开外链失败: ${err instanceof Error ? err.message : String(err)}`);
+        });
       }
     },
   });
@@ -368,6 +478,12 @@ export const App: React.FC = () => {
           setSelectedId(art.id);
         }}
         onToast={showToast}
+      />
+
+      <CloseConfirmModal
+        open={closeConfirmOpen}
+        onCancel={() => setCloseConfirmOpen(false)}
+        onConfirm={handleCloseConfirm}
       />
 
       <div className={`toast ${toastMsg ? 'show' : ''}`} role="status" aria-live="polite">

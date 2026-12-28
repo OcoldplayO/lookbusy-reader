@@ -49,6 +49,32 @@ def test_health_and_settings(client: TestClient) -> None:
         assert p.json()["active_skin"] == canonical_id
 
 
+def test_desktop_shortcut_name_and_close_behavior_settings(client: TestClient) -> None:
+    s0 = client.get("/api/settings").json()
+    assert s0["desktop_shortcut_name"] == "办公助手"
+    assert s0["close_behavior"] == "ask"
+
+    # Illegal Windows filename characters are stripped; trailing dots trimmed.
+    p1 = client.patch("/api/settings", json={"desktop_shortcut_name": ' 我的:邮件*工作台?. '})
+    assert p1.status_code == 200
+    assert p1.json()["desktop_shortcut_name"] == "我的邮件工作台"
+
+    # Empty / all-illegal input falls back to default name.
+    p2 = client.patch("/api/settings", json={"desktop_shortcut_name": r'\/:*?"<>|...'})
+    assert p2.status_code == 200
+    assert p2.json()["desktop_shortcut_name"] == "办公助手"
+
+    # Valid close behaviors persist.
+    for val in ("ask", "tray", "exit", "TRAY"):
+        pr = client.patch("/api/settings", json={"close_behavior": val})
+        assert pr.status_code == 200
+        assert pr.json()["close_behavior"] == val.lower()
+
+    # Invalid close behavior returns HTTP 400.
+    bad = client.patch("/api/settings", json={"close_behavior": "hibernate"})
+    assert bad.status_code == 400
+
+
 def test_skin_overrides_and_appearance_icon_endpoint(client: TestClient, tmp_path: Path) -> None:
     import json
 

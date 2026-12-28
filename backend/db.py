@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,9 @@ LEGACY_SKIN_MAP: dict[str, str] = {
 }
 VALID_BUILTIN_SKINS: tuple[str, ...] = ("mail", "docs", "writer")
 ALLOWED_OVERRIDE_FIELDS: tuple[str, ...] = ("app_title", "boss_title", "icon_path")
+VALID_CLOSE_BEHAVIORS: tuple[str, ...] = ("ask", "tray", "exit")
+DEFAULT_SHORTCUT_NAME = "办公助手"
+_ILLEGAL_WIN_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "active_skin": "mail",
@@ -25,9 +29,26 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "auto_sync_on_startup": "false",
     "skin_overrides": "{}",
     "sync_desktop_shortcut": "true",
+    "desktop_shortcut_name": DEFAULT_SHORTCUT_NAME,
+    "close_behavior": "ask",
     "last_non_wechat_sync": "",
     "last_wechat_sync": "",
 }
+
+
+def normalize_shortcut_name(raw: str | None) -> str:
+    """Sanitize a desktop shortcut label for Windows filenames."""
+    cleaned = _ILLEGAL_WIN_FILENAME_RE.sub("", str(raw or "")).strip().rstrip(".")
+    cleaned = cleaned[:64].strip().rstrip(".")
+    return cleaned or DEFAULT_SHORTCUT_NAME
+
+
+def normalize_close_behavior(raw: str | None) -> str:
+    """Validate desktop window close button behavior."""
+    cleaned = str(raw or "").strip().lower()
+    if cleaned not in VALID_CLOSE_BEHAVIORS:
+        raise ValueError(f"close_behavior 必须是 {', '.join(VALID_CLOSE_BEHAVIORS)} 之一")
+    return cleaned
 
 
 def normalize_skin_id(skin_id: str | None) -> str:

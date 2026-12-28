@@ -28,6 +28,8 @@ from backend.db import (
     get_conn,
     get_settings,
     init_db,
+    normalize_close_behavior,
+    normalize_shortcut_name,
     normalize_skin_id,
     normalize_skin_overrides,
     seed_default_data,
@@ -776,6 +778,8 @@ def api_patch_settings(body: dict[str, Any]):
         "auto_sync_on_startup",
         "skin_overrides",
         "sync_desktop_shortcut",
+        "desktop_shortcut_name",
+        "close_behavior",
     }
     conn = get_conn()
     try:
@@ -784,6 +788,13 @@ def api_patch_settings(body: dict[str, Any]):
                 continue
             if k == "active_skin":
                 set_setting(conn, k, normalize_skin_id(str(v)))
+            elif k == "desktop_shortcut_name":
+                set_setting(conn, k, normalize_shortcut_name(None if v is None else str(v)))
+            elif k == "close_behavior":
+                try:
+                    set_setting(conn, k, normalize_close_behavior(None if v is None else str(v)))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
             elif k == "skin_overrides":
                 try:
                     normalized = normalize_skin_overrides(v)
