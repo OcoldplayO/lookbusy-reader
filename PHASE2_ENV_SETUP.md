@@ -276,3 +276,107 @@ try { cargo run } finally { Pop-Location; Remove-Item -Recurse -Force $probe }
   - 系统级全局老板键（Tauri `global-shortcut` 插件，一键隐藏/唤醒或触发老板键视图）。
   - 单实例锁（`single-instance` 插件，双击 `.lnk` 时唤醒置顶已有窗口）。
   - 窗口尺寸与位置记忆、外链交由系统默认浏览器打开。
+
+---
+
+## 6. 执行交接（2026-12-28 实测完成）
+
+> 本节由执行方补写，用于对照 §2 规划、§3 步骤、§4 验收清单，说明**已做**与**未做**。
+> 一句话结论：**编译链与打包工具链已全部可用并验证通过，C 盘净增约 170 MB。剩余全部是"必须进入编码阶段才能做"的事项。**
+
+### 6.1 路径规划变更（与原 §2.2 的差异）
+
+原计划全部落 `D:\Install\*`，实际按使用者要求收敛到**单一根目录 `D:\Toolchain\`**，其余层级与用途不变：
+
+| 原规划路径 | 实际落地路径 | 用途 / 大小 |
+| :--- | :--- | :--- |
+| `D:\Install\Rust\rustup` | `D:\Toolchain\Rust\rustup` | `RUSTUP_HOME`，1354 MB |
+| `D:\Install\Rust\cargo` | `D:\Toolchain\Rust\cargo` | `CARGO_HOME`，760 MB（含 registry 742 MB） |
+| `D:\Install\Rust\target-cache` | `D:\Toolchain\Rust\target-cache` | `CARGO_TARGET_DIR`，当前仅探针产物 |
+| `D:\Install\VSBuildTools` | `D:\Toolchain\VSBuildTools` | VS 本体（MSVC 14.44.35207 + Win SDK），3430.9 MB |
+| `D:\Install\VSBuildToolsShared` | `D:\Toolchain\VSShared` | 共享组件，7 MB |
+| `D:\Install\VSBuildToolsCache` | `D:\Toolchain\VSBuildToolsCache` | 引导器 `vs_BuildTools.exe`（17.14.38010.16），4.3 MB，可删 |
+| —（原文档未覆盖） | `D:\Toolchain\WindowsKits` | Windows SDK 实体，1728 MB |
+| —（原文档未覆盖） | `D:\Toolchain\VSProgramData` | VS 包缓存（原 `C:\ProgramData\Microsoft\VisualStudio`），1295.4 MB |
+| —（原文档未覆盖） | `D:\Toolchain\PackageCache` | MSI/Burn 包缓存（原 `C:\ProgramData\Package Cache`），547.2 MB |
+| —（原文档未覆盖） | `D:\Toolchain\VSBuildToolsInstaller` | VS 安装器引擎（原 `C:\Program Files (x86)\...\Installer`），174.4 MB |
+| —（原文档未覆盖） | `D:\Toolchain\Cache\{uv,uv-python,npm}` | uv / npm 缓存，1784.6 MB |
+| —（原文档未覆盖） | `D:\Toolchain\TauriCache` | Tauri 打包器（WiX/NSIS）缓存，当前 0（首次打包时填充） |
+
+### 6.2 已完成事项（对照 §3 分步流程）
+
+| §3 步骤 | 要求 | 实际结果 | 状态 |
+| :--- | :--- | :--- | :--- |
+| 步骤 1 | 建目录 + 持久化用户环境变量 + `Path` 追加 | 已写入 `HKCU\Environment`：`RUSTUP_HOME`、`CARGO_HOME`、`CARGO_TARGET_DIR`、`UV_CACHE_DIR`、`UV_PYTHON_INSTALL_DIR`；`D:\Toolchain\Rust\cargo\bin` 已在用户 `Path` | ✅ |
+| 步骤 2 | VS 2022 Build Tools（仅 MSVC v143 + Win SDK） | `--passive` 静默安装，exit code 0；引擎 17.14.38010.16，MSVC `14.44.35207`，Windows SDK 26100 | ✅ |
+| 步骤 3 | Rustup `stable-x86_64-pc-windows-msvc` | rustc / cargo **1.101.0**；默认工具链 `stable-x86_64-pc-windows-msvc`；`C:\Users\cold\.rustup`、`.cargo` **未生成** | ✅ |
+| 步骤 3（可选） | rsproxy 镜像 | `D:\Toolchain\Rust\cargo\config.toml` 已写 sparse 源 + `git-fetch-with-cli`；crate 全部经 rsproxy 下载 | ✅ 已启用 |
+| 步骤 4 | 检查 WebView2 | 已存在 `159.0.4402.78`，**无需安装** | ✅ 跳过 |
+| 步骤 5 | PyInstaller | `pyproject.toml` 新增 `[project.optional-dependencies] packaging = ["pyinstaller>=6.11"]`；`uv sync --extra dev --extra packaging` 完成，**pyinstaller 6.22.3** | ✅ |
+| 步骤 5 | Tauri CLI | `npm i -D @tauri-apps/cli@^2` → **tauri-cli 2.13.1**；额外加装 `@tauri-apps/api@^2` → **2.13.0** | ✅ |
+| 附加 | Rust 依赖预热 | 临时 crate 执行 `cargo fetch`，预取 `tauri 2.13.1` / `tauri-build` / `global-shortcut` / `single-instance` / `opener` 全量依赖源码到 `cargo\registry`（742 MB），临时 crate 已删除 | ✅ |
+
+### 6.3 验收结果（对照 §4 清单）
+
+| §4 检查项 | 通过标准 | 实测 |
+| :--- | :--- | :--- |
+| `RUSTUP_HOME` / `CARGO_HOME` | 指向 D 盘 | `D:\Toolchain\Rust\rustup` / `D:\Toolchain\Rust\cargo` ✅ |
+| `rustup show` 默认工具链 | `stable-x86_64-pc-windows-msvc` | ✅ active、default |
+| `vswhere`（经 Junction 访问原路径） | 返回 `D:\Install\VSBuildTools`（实际为 `D:\Toolchain\VSBuildTools`） | ✅ |
+| `cargo run` 链接探针 | 输出 `Hello, world!` | ✅ 两次通过（搬迁前 1m11s、搬迁后 0.87s 增量） |
+| 实体 `link.exe` 位置 | 在 D 盘 | `D:\Toolchain\VSBuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\link.exe` ✅ |
+| `C:` 余量 | 未被明显占用 | 69.72 GB → **69.55 GB**，净增 170 MB（其中 17.2 MB 为有意保留的用户级 VS 状态，12.3 MB 为安装脚本/日志） ✅ |
+
+### 6.4 C 盘占用与软链接（原文档未覆盖，本次新增实践）
+
+VS Build Tools 有 5 处路径**不受 `--installPath` 控制**，已全部用**目录联接（Junction，非符号链接）**重定向到 D 盘：
+
+| C 盘路径（安装器硬编码） | 指向 | 迁移体积 |
+| :--- | :--- | :--- |
+| `C:\Program Files (x86)\Windows Kits` | `D:\Toolchain\WindowsKits` | 1728 MB |
+| `C:\Program Files (x86)\Microsoft Visual Studio\Installer` | `D:\Toolchain\VSBuildToolsInstaller` | 174.4 MB |
+| `C:\Program Files (x86)\Microsoft Visual Studio\Shared` | `D:\Toolchain\VSShared` | 7 MB |
+| `C:\ProgramData\Microsoft\VisualStudio` | `D:\Toolchain\VSProgramData` | 1295.4 MB |
+| `C:\ProgramData\Package Cache` | `D:\Toolchain\PackageCache` | 547.2 MB |
+| `C:\Users\cold\AppData\Local\tauri` | `D:\Toolchain\TauriCache` | 0（首次 `tauri build` 时下载 WiX+NSIS ≈ 90 MB） |
+
+另外两处缓存改为**环境变量重定向 + 内容迁移 + 删除旧目录**（不加链接层）：
+
+- uv：`C:\Users\cold\AppData\Local\uv`（296.3 MB）→ `D:\Toolchain\Cache\uv`
+- npm：`D:\Cache\npm-cache`（1455.3 MB）→ `D:\Toolchain\Cache\npm`（`C:\Users\cold\.npmrc` 中 `cache=` 已改写）
+
+C 盘唯一保留项：`C:\Users\cold\.npmrc`（几十字节配置）、`C:\Users\cold\AppData\Local\Microsoft\VisualStudio`（17.2 MB 用户级安装器状态）、`C:\Program Files\dotnet`（168.7 MB，**属既有 .NET 运行时，与本次安装无关，未动**）。
+
+### 6.5 磁盘占用快照
+
+- `D:\Toolchain` 合计 **10.83 GB**：`VSBuildTools` 3430.9 / `Rust` 2114.1 / `Cache` 1784.6 / `WindowsKits` 1728 / `VSProgramData` 1295.4 / `PackageCache` 547.2 / `VSBuildToolsInstaller` 174.4 / `VSShared` 7 / `VSBuildToolsCache` 4.3 / `TauriCache` 0（单位 MB）
+- 余量：`C:` 69.55 GB、`D:` 204.98 GB、`E:` 177.37 GB
+
+### 6.6 本次改动的项目文件（仅依赖声明，未改业务代码）
+
+```
+ M frontend/package.json        + @tauri-apps/cli (devDependencies) / @tauri-apps/api (dependencies)
+ M frontend/package-lock.json
+ M pyproject.toml               + [project.optional-dependencies] packaging = ["pyinstaller>=6.11"]
+ M uv.lock
+```
+
+### 6.7 未完成事项（全部需进入编码阶段）
+
+| 事项 | 依赖前提 | 说明 |
+| :--- | :--- | :--- |
+| `src-tauri/` 骨架、`Cargo.toml` 正式声明 `tauri` / `tauri-build` / 各 `tauri-plugin-*` | 目录尚未创建 | 依赖源码已预取，届时无需下载，仅编译 |
+| `tauri.conf.json`、`capabilities/` 权限、`build.rs`、窗口/打包配置 | 同上 | 按 §5.1–5.3 契约编写 |
+| Sidecar 打包脚本（PyInstaller `--onedir --noconsole` 打包 `backend/server_entry.py`） | 工具已就绪 | 只差 `.spec` / 构建脚本 |
+| Rust 侧对接：`LOOKBUSY_READY` 握手解析、Job Object 兜底回收、`initialization_script` 注入 `__LOOKBUSY_API_BASE__` | 同上 | §5.1、§5.2 |
+| 桌面能力：托盘、全局老板键（`global-shortcut`）、单实例锁（`single-instance`）、窗口尺寸记忆、外链走系统浏览器、`.lnk` 图标同步 + `SHChangeNotify` | 同上 | §5.3；注意**禁止改 `.exe` 资源** |
+| 首次 `tauri build` 触发的 WiX / NSIS 下载 | 已有 `TauriCache` Junction | 约 90 MB，将直接落 D 盘 |
+| i18n | — | 按 §1，纯中文版先行，后续按需接入 |
+
+### 6.8 已知注意点（务必知晓）
+
+1. **Trae 内置终端会误报工具缺失**：该进程环境是启动时快照，`RUSTUP_HOME` 是安装过程中才写入注册表的，因此在其内置终端跑 `rustc` 会报 `no default toolchain is configured`。**新开 PowerShell 窗口或重启 Trae 即正常**，非安装故障。
+2. **VS 大版本自更新可能重建 `Installer` 目录**：首次安装时该 Junction 就曾被安装器替换成实体目录（原因是当时指向的是空目录）。现目录内已是真实引擎，通常为原地改写；若日后发现 C 盘又涨了 174 MB，重跑搬迁脚本即可：`C:\Users\cold\AppData\Local\Temp\toolchain_setup\relocate_c.ps1`（需提权，自带"已是 Junction 则跳过""复制不完整则回滚"保护）。
+3. **`uv sync` 的 hardlink 警告可忽略**：缓存（D 盘）与 `.venv`（E 盘）不同卷，无法硬链接，自动退化为全量拷贝。想消掉警告可设 `UV_LINK_MODE=copy`。
+4. **`CARGO_TARGET_DIR` 为全局用户变量**：所有 Rust 项目共用 `D:\Toolchain\Rust\target-cache`。若阶段二希望按项目隔离，可在 `E:\workfeed\src-tauri\.cargo\config.toml` 中覆盖 `build.target-dir`。
+5. **打包前需先构建前端**：`tauri build` 之前必须先 `npm run build` 生成 `frontend/dist/`（当前已存在产物）。
