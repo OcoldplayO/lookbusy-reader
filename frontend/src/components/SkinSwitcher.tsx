@@ -13,12 +13,12 @@ export interface SkinSwitcherProps {
 
 function skinBadgeMeta(skin: SkinMeta): { bg: string; label: string } {
   switch (skin.id) {
-    case 'outlook':
-      return { bg: '#0f6cbd', label: 'O' };
-    case 'feishu':
-      return { bg: '#3370ff', label: '飞' };
-    case 'wps':
-      return { bg: '#c84b31', label: 'W' };
+    case 'mail':
+      return { bg: '#0f6cbd', label: '邮' };
+    case 'docs':
+      return { bg: '#3370ff', label: '云' };
+    case 'writer':
+      return { bg: '#c84b31', label: '文' };
     default:
       return { bg: '#475569', label: (skin.shortLabel || skin.name || 'S').slice(0, 1).toUpperCase() };
   }

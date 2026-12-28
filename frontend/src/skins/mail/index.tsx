@@ -24,12 +24,12 @@ import {
 } from '../../components/Icons';
 import { displaySourceName, folderLabel, formatShortTime, monogram } from '../../utils/format';
 import type { BossKeyProps, SkinDefinition, SkinProps } from '../types';
-import './outlook.css';
+import './mail.css';
 
-const OutlookBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
+const MailBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
   <div className="boss-overlay">
     <div className="boss-ol-bar">
-      <span>Outlook · 收件箱</span>
+      <span>邮件工作台 · 收件箱</span>
       <button type="button" className="boss-ol-hint" onClick={onDismiss}>
         按 ESC 返回
       </button>
@@ -71,7 +71,7 @@ const OutlookBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
 
 const GROUP_ORDER = ['wechat', 'x', 'blog', 'threads', 'reddit'];
 
-const OutlookSkin: React.FC<SkinProps> = ({
+const MailSkin: React.FC<SkinProps> = ({
   articles,
   sources,
   sourceMap,
@@ -172,8 +172,8 @@ const OutlookSkin: React.FC<SkinProps> = ({
 
   return (
     <section
-      className={`skin-outlook ${mobileReading ? 'mobile-reading' : ''}`}
-      aria-label="Outlook 邮件视图"
+      className={`skin-mail ${mobileReading ? 'mobile-reading' : ''}`}
+      aria-label="经典蓝邮件视图"
     >
       <header className="ol-topbar">
         <div className="ol-brand-group">
@@ -186,10 +186,10 @@ const OutlookSkin: React.FC<SkinProps> = ({
           >
             <IconMenu />
           </button>
-          <button type="button" className="ol-waffle" title="Microsoft 365 应用" aria-label="应用启动器">
+          <button type="button" className="ol-waffle" title="办公应用" aria-label="应用启动器">
             <IconWaffle />
           </button>
-          <span className="ol-wordmark">Outlook</span>
+          <span className="ol-wordmark">邮件工作台</span>
         </div>
 
         <div className="ol-search-wrap">
@@ -540,20 +540,20 @@ const OutlookSkin: React.FC<SkinProps> = ({
   );
 };
 
-const outlookSkin: SkinDefinition = {
+const mailSkin: SkinDefinition = {
   meta: {
-    id: 'outlook',
-    name: 'Outlook 经典微软蓝',
-    shortLabel: 'Outlook',
-    description: '经典微软蓝顶栏 + 邮件三栏阅读体验',
+    id: 'mail',
+    name: '经典蓝邮件',
+    shortLabel: '邮件',
+    description: '经典蓝顶栏 + 邮件三栏阅读体验',
     order: 1,
   },
   getDocumentTitle: (unread, bossKey) =>
-    bossKey ? '收件箱 - Outlook' : unread > 0 ? `收件箱 (${unread}) - Outlook` : '收件箱 - Outlook',
+    bossKey ? '收件箱 - 邮件工作台' : unread > 0 ? `收件箱 (${unread}) - 邮件工作台` : '收件箱 - 邮件工作台',
   getFaviconSvg: () =>
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#0f6cbd"/><rect x="6" y="9" width="20" height="14" rx="2" fill="none" stroke="#fff" stroke-width="2.2"/><path d="M6 10l10 7 10-7" fill="none" stroke="#fff" stroke-width="2.2"/></svg>',
-  Component: OutlookSkin,
-  BossKeyComponent: OutlookBossKey,
+  Component: MailSkin,
+  BossKeyComponent: MailBossKey,
 };
 
-export default outlookSkin;
+export default mailSkin;

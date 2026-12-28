@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { apiUrl } from '../api';
 import type { Article } from '../types';
 import { IconImage } from './Icons';
 
@@ -8,7 +9,7 @@ interface ArticleBodyProps {
 
 const ProxiedImage: React.FC<{ src: string; index: number }> = ({ src, index }) => {
   const [failed, setFailed] = useState(false);
-  const proxyUrl = `/api/proxy/image?url=${encodeURIComponent(src)}`;
+  const proxyUrl = apiUrl(`/api/proxy/image?url=${encodeURIComponent(src)}`);
 
   if (failed) {
     return (

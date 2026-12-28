@@ -1,19 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, apiUrl } from './api';
 import { ManageModal } from './components/ManageModal';
 import { WeChatSyncModal } from './components/WeChatSyncModal';
 import { useKeyboardNav } from './hooks/useKeyboardNav';
-import { SKINS, getSkin } from './skins';
-import type { Article, Settings, Source } from './types';
+import { SKINS, getSkin, normalizeSkinId } from './skins';
+import type { Article, Settings, SkinOverride, Source } from './types';
 import { formatRelativeSync } from './utils/format';
+
+function parseSkinOverrides(raw?: string): Record<string, SkinOverride> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, SkinOverride>;
+  } catch {
+    return {};
+  }
+}
 
 export const App: React.FC = () => {
   const [articles, setArticles] = useState<Article[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [settings, setSettings] = useState<Settings>({
-    active_skin: localStorage.getItem('wf_skin') || 'outlook',
+    active_skin: normalizeSkinId(localStorage.getItem('wf_skin') || 'mail'),
     alias_mode: localStorage.getItem('wf_alias') || 'false',
     auto_sync_on_startup: 'false',
+    skin_overrides: '{}',
+    sync_desktop_shortcut: 'true',
     last_non_wechat_sync: '',
     last_wechat_sync: '',
   });
@@ -23,7 +36,10 @@ export const App: React.FC = () => {
   const [mobileReading, setMobileReading] = useState(false);
   const [syncingNonWechat, setSyncingNonWechat] = useState(false);
   const [wechatModalOpen, setWechatModalOpen] = useState(false);
-  const [manageModal, setManageModal] = useState<{ open: boolean; tab: 'sources' | 'clip' }>({
+  const [manageModal, setManageModal] = useState<{
+    open: boolean;
+    tab: 'sources' | 'clip' | 'appearance';
+  }>({
     open: false,
     tab: 'sources',
   });
@@ -39,10 +55,11 @@ export const App: React.FC = () => {
 
   const loadData = useCallback(async (keepSelected = true) => {
     const [boot, arts] = await Promise.all([api.bootstrap(), api.listArticles({ limit: 400 })]);
+    const canonicalSkin = normalizeSkinId(boot.settings.active_skin || 'mail');
     setSources(boot.sources);
-    setSettings(boot.settings);
+    setSettings({ ...boot.settings, active_skin: canonicalSkin });
     setArticles(arts.items);
-    localStorage.setItem('wf_skin', boot.settings.active_skin || 'outlook');
+    localStorage.setItem('wf_skin', canonicalSkin);
     localStorage.setItem('wf_alias', boot.settings.alias_mode || 'false');
     setSelectedId((prev) => {
       if (keepSelected && prev && arts.items.some((a) => a.id === prev)) return prev;
@@ -57,8 +74,12 @@ export const App: React.FC = () => {
   }, [loadData, showToast]);
 
   const activeSkin = useMemo(
-    () => getSkin(settings.active_skin || 'outlook'),
+    () => getSkin(settings.active_skin || 'mail'),
     [settings.active_skin],
+  );
+  const skinOverrides = useMemo(
+    () => parseSkinOverrides(settings.skin_overrides),
+    [settings.skin_overrides],
   );
   const aliasMode = settings.alias_mode === 'true';
 
@@ -77,14 +98,31 @@ export const App: React.FC = () => {
 
   const unreadCount = useMemo(() => articles.filter((a) => !a.is_read).length, [articles]);
 
-  // Dynamic tab title & inline SVG data-URI favicon matching active skin
+  // Dynamic tab title & favicon matching active skin and local appearance overrides
   useEffect(() => {
-    document.title = activeSkin.getDocumentTitle(unreadCount, bossKey);
+    const ov = skinOverrides[activeSkin.meta.id];
+    const customBossTitle = ov?.boss_title?.trim() || '';
+    const customAppTitle = ov?.app_title?.trim() || '';
+    if (bossKey && customBossTitle) {
+      document.title = customBossTitle;
+    } else if (!bossKey && customAppTitle) {
+      document.title = unreadCount > 0 ? `(${unreadCount}) ${customAppTitle}` : customAppTitle;
+    } else {
+      document.title = activeSkin.getDocumentTitle(unreadCount, bossKey);
+    }
+
     const favEl = document.getElementById('wf-favicon') as HTMLLinkElement | null;
     if (favEl) {
-      favEl.href = 'data:image/svg+xml,' + encodeURIComponent(activeSkin.getFaviconSvg());
+      const customIconPath = ov?.icon_path?.trim() || '';
+      if (customIconPath) {
+        favEl.href = apiUrl(
+          `/api/appearance/icon/${encodeURIComponent(activeSkin.meta.id)}?v=${encodeURIComponent(customIconPath)}`,
+        );
+      } else {
+        favEl.href = 'data:image/svg+xml,' + encodeURIComponent(activeSkin.getFaviconSvg());
+      }
     }
-  }, [activeSkin, unreadCount, bossKey]);
+  }, [activeSkin, skinOverrides, unreadCount, bossKey]);
 
   const handleSelectArticle = useCallback(
     (id: string, openMobileReader = false) => {
@@ -312,6 +350,15 @@ export const App: React.FC = () => {
         open={manageModal.open}
         initialTab={manageModal.tab}
         sources={sources}
+        settings={settings}
+        activeSkinId={activeSkin.meta.id}
+        availableSkins={SKINS.map((s) => s.meta)}
+        onSettingsUpdated={(next) => {
+          setSettings({
+            ...next,
+            active_skin: normalizeSkinId(next.active_skin || activeSkin.meta.id),
+          });
+        }}
         onClose={() => setManageModal((prev) => ({ ...prev, open: false }))}
         onSourcesChanged={async () => {
           await loadData(true);

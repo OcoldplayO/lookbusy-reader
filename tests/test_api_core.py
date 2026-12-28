@@ -32,14 +32,76 @@ def test_health_and_settings(client: TestClient) -> None:
 
     s = client.get("/api/settings")
     assert s.status_code == 200
-    assert s.json()["active_skin"] in ("outlook", "feishu", "wps")
+    assert s.json()["active_skin"] in ("mail", "docs", "writer")
 
-    for skin in ("outlook", "feishu", "wps"):
+    for skin in ("mail", "docs", "writer"):
         p = client.patch("/api/settings", json={"active_skin": skin, "alias_mode": True})
         assert p.status_code == 200
         body = p.json()
         assert body["active_skin"] == skin
         assert str(body["alias_mode"]).lower() == "true"
+
+    # Legacy skin IDs must normalize cleanly to canonical IDs.
+    legacy_pairs = (("outlook", "mail"), ("feishu", "docs"), ("wps", "writer"))
+    for legacy_id, canonical_id in legacy_pairs:
+        p = client.patch("/api/settings", json={"active_skin": legacy_id})
+        assert p.status_code == 200
+        assert p.json()["active_skin"] == canonical_id
+
+
+def test_skin_overrides_and_appearance_icon_endpoint(client: TestClient, tmp_path: Path) -> None:
+    import json
+
+    # Reject malformed JSON string
+    bad = client.patch("/api/settings", json={"skin_overrides": "{not-json"})
+    assert bad.status_code == 400
+
+    # Default returns built-in PNG
+    r_builtin = client.get("/api/appearance/icon/mail")
+    assert r_builtin.status_code == 200
+    assert r_builtin.headers.get("x-icon-source") == "builtin"
+    assert r_builtin.headers.get("content-type", "").startswith("image/png")
+
+    # Unknown skin ID returns 404
+    assert client.get("/api/appearance/icon/unknown-skin").status_code == 404
+
+    # Save valid custom local PNG icon (using legacy key 'wps' -> 'writer')
+    custom_png = tmp_path / "custom.png"
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    custom_png.write_bytes(png_bytes)
+    patch_resp = client.patch(
+        "/api/settings",
+        json={
+            "skin_overrides": {
+                "wps": {
+                    "app_title": "本地文档",
+                    "boss_title": "项目周报.docx",
+                    "icon_path": str(custom_png),
+                }
+            }
+        },
+    )
+    assert patch_resp.status_code == 200
+    stored = json.loads(patch_resp.json()["skin_overrides"])
+    assert stored["writer"]["app_title"] == "本地文档"
+    assert stored["writer"]["boss_title"] == "项目周报.docx"
+    assert stored["writer"]["icon_path"] == str(custom_png)
+
+    r_custom = client.get("/api/appearance/icon/writer")
+    assert r_custom.status_code == 200
+    assert r_custom.headers.get("x-icon-source") == "custom"
+    assert r_custom.content == png_bytes
+
+    # Non-icon extension must fall back to built-in icon
+    bad_ext_file = tmp_path / "notes.txt"
+    bad_ext_file.write_text("not an icon", encoding="utf-8")
+    client.patch(
+        "/api/settings",
+        json={"skin_overrides": {"docs": {"icon_path": str(bad_ext_file)}}},
+    )
+    r_fallback = client.get("/api/appearance/icon/docs")
+    assert r_fallback.status_code == 200
+    assert r_fallback.headers.get("x-icon-source") == "builtin"
 
 
 def test_sources_crud_and_opml_export(client: TestClient, monkeypatch) -> None:

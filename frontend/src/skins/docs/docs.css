@@ -1,5 +1,5 @@
-/* Feishu Cloud Docs / Workspace Skin */
-.skin-feishu {
+/* Cloud Docs / Workspace Skin */
+.skin-docs {
   --fs-brand: #3370ff;
   --fs-brand-hover: #245bdb;
   --fs-brand-soft: #e8f0fe;
@@ -378,7 +378,7 @@
   border-radius: 4px;
 }
 
-/* Feishu Boss Key */
+/* Docs Boss Key */
 .boss-fs-bar {
   height: 48px;
   background: #ffffff;
@@ -430,9 +430,9 @@
 @media (max-width: 739px) {
   .fs-list-pane { width: 100%; flex: 1 1 auto; border-right: 0; }
   .fs-reader-pane { display: none; width: 100%; }
-  .skin-feishu.mobile-reading .fs-list-pane { display: none; }
-  .skin-feishu.mobile-reading .fs-reader-pane { display: flex; }
-  .skin-feishu.mobile-reading .fs-mobile-back { display: flex; }
+  .skin-docs.mobile-reading .fs-list-pane { display: none; }
+  .skin-docs.mobile-reading .fs-reader-pane { display: flex; }
+  .skin-docs.mobile-reading .fs-mobile-back { display: flex; }
   .fs-doc-scroll { padding: 10px 10px 28px; }
   .fs-doc-sheet { padding: 20px 16px 30px; }
 }

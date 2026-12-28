@@ -1,5 +1,5 @@
-/* Classic Microsoft Blue Outlook Skin */
-.skin-outlook {
+/* Classic Blue Mail Skin */
+.skin-mail {
   --ol-brand: #0f6cbd;
   --ol-brand-hover: #0e5ea5;
   --ol-brand-soft: #eff6fc;
@@ -528,7 +528,7 @@
   z-index: 20;
 }
 
-/* Outlook Boss Key */
+/* Mail Boss Key */
 .boss-ol-bar {
   height: 48px;
   background: #0f6cbd;
@@ -621,9 +621,9 @@
   .ol-avatar { display: none; }
   .ol-list-pane { width: 100%; flex: 1 1 100%; border-right: 0; }
   .ol-reader-pane { display: none; width: 100%; }
-  .skin-outlook.mobile-reading .ol-list-pane { display: none; }
-  .skin-outlook.mobile-reading .ol-reader-pane { display: flex; }
-  .skin-outlook.mobile-reading .ol-mobile-back { display: flex; }
+  .skin-mail.mobile-reading .ol-list-pane { display: none; }
+  .skin-mail.mobile-reading .ol-reader-pane { display: flex; }
+  .skin-mail.mobile-reading .ol-mobile-back { display: flex; }
   .ol-reader-scroll { padding: 16px 16px 36px; }
   .ol-top-btn { padding: 0 6px; }
   .ol-search-wrap { min-width: 90px; }

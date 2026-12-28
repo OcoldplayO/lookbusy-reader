@@ -42,10 +42,18 @@ export interface Article {
   is_starred: boolean;
 }
 
+export interface SkinOverride {
+  app_title?: string;
+  boss_title?: string;
+  icon_path?: string;
+}
+
 export interface Settings {
   active_skin: string;
   alias_mode: string;
   auto_sync_on_startup: string;
+  skin_overrides?: string;
+  sync_desktop_shortcut?: string;
   last_non_wechat_sync: string;
   last_wechat_sync: string;
 }

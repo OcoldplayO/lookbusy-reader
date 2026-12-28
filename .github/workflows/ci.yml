@@ -60,10 +60,14 @@ jobs:
           hits = [c for c in cdns if c in joined]
           assert not hits, f"Unexpected external CDN references: {hits}"
 
-          for skin in ("outlook", "feishu", "wps"):
+          for skin in ("mail", "docs", "writer"):
               assert skin in joined, f"Missing built-in skin in dist bundle: {skin}"
 
-          print("Bundle verified: zero external CDNs and all 3 built-in skins present.")
+          banned_marks = ("Outlook", "飞书", "WPS")
+          mark_hits = [m for m in banned_marks if m in joined]
+          assert not mark_hits, f"Unexpected third-party trademark references in dist bundle: {mark_hits}"
+
+          print("Bundle verified: zero external CDNs, zero trademarks, and all 3 built-in skins present.")
           PY
 
       - name: Validate start.sh syntax and line endings

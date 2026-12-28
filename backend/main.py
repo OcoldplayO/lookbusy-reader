@@ -7,6 +7,7 @@ import re
 import uuid
 import xml.sax.saxutils as xml_utils
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from backend import config as cfg
 from backend.config import (
     FRONTEND_DIST_DIR,
     ensure_dirs_and_migrate_secrets,
@@ -26,6 +28,8 @@ from backend.db import (
     get_conn,
     get_settings,
     init_db,
+    normalize_skin_id,
+    normalize_skin_overrides,
     seed_default_data,
     serialize_article,
     serialize_source,
@@ -57,12 +61,7 @@ app = FastAPI(title="LookBusy Reader API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-        "http://127.0.0.1:8765",
-        "http://localhost:8765",
-    ],
+    allow_origin_regex=r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?|https?://tauri\.localhost|tauri://localhost)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -710,13 +709,92 @@ def api_get_settings():
         conn.close()
 
 
+_CUSTOM_ICON_MEDIA_TYPES: dict[str, str] = {
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+}
+_MAX_CUSTOM_ICON_BYTES = 2 * 1024 * 1024
+
+
+@app.get("/api/appearance/icon/{skin_id}")
+def api_get_appearance_icon(skin_id: str):
+    canonical = normalize_skin_id(skin_id)
+    if canonical not in {"mail", "docs", "writer", "app"}:
+        raise HTTPException(status_code=404, detail="未知的皮肤图标标识")
+
+    if canonical != "app":
+        conn = get_conn()
+        try:
+            settings = get_settings(conn)
+            overrides = normalize_skin_overrides(settings.get("skin_overrides"))
+        except ValueError:
+            overrides = {}
+        finally:
+            conn.close()
+
+        raw_path = (overrides.get(canonical) or {}).get("icon_path", "")
+        if raw_path:
+            candidate = Path(raw_path).expanduser()
+            suffix = candidate.suffix.lower()
+            try:
+                if (
+                    suffix in _CUSTOM_ICON_MEDIA_TYPES
+                    and candidate.is_file()
+                    and candidate.stat().st_size <= _MAX_CUSTOM_ICON_BYTES
+                ):
+                    return FileResponse(
+                        str(candidate),
+                        media_type=_CUSTOM_ICON_MEDIA_TYPES[suffix],
+                        headers={
+                            "Cache-Control": "no-store",
+                            "X-Icon-Source": "custom",
+                        },
+                    )
+            except OSError:
+                pass
+
+    builtin_name = "app.png" if canonical == "app" else f"skin_{canonical}.png"
+    builtin_path = cfg.ICONS_DIR / builtin_name
+    if not builtin_path.is_file():
+        raise HTTPException(status_code=404, detail="内置图标资源缺失")
+    return FileResponse(
+        str(builtin_path),
+        media_type="image/png",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Icon-Source": "builtin",
+        },
+    )
+
+
 @app.patch("/api/settings")
 def api_patch_settings(body: dict[str, Any]):
-    allowed = {"active_skin", "alias_mode", "auto_sync_on_startup"}
+    allowed = {
+        "active_skin",
+        "alias_mode",
+        "auto_sync_on_startup",
+        "skin_overrides",
+        "sync_desktop_shortcut",
+    }
     conn = get_conn()
     try:
         for k, v in body.items():
-            if k in allowed:
+            if k not in allowed:
+                continue
+            if k == "active_skin":
+                set_setting(conn, k, normalize_skin_id(str(v)))
+            elif k == "skin_overrides":
+                try:
+                    normalized = normalize_skin_overrides(v)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                set_setting(
+                    conn,
+                    k,
+                    json.dumps(normalized, ensure_ascii=False, separators=(",", ":")),
+                )
+            else:
                 val = str(v).lower() if isinstance(v, bool) else str(v)
                 set_setting(conn, k, val)
         conn.commit()

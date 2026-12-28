@@ -3,13 +3,33 @@ import type {
   BootstrapData,
   Platform,
   Settings,
+  SkinOverride,
   Source,
   SyncResponse,
   WeChatStatus,
 } from './types';
 
+declare global {
+  interface Window {
+    __LOOKBUSY_API_BASE__?: string;
+  }
+}
+
+export function getApiBase(): string {
+  if (typeof window === 'undefined') return '';
+  const raw = window.__LOOKBUSY_API_BASE__;
+  return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+}
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = getApiBase();
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalized}`;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, {
+  const resp = await fetch(apiUrl(url), {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
@@ -113,7 +133,14 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  patchSettings: (body: Partial<{ active_skin: string; alias_mode: string | boolean }>) =>
+  patchSettings: (
+    body: Partial<{
+      active_skin: string;
+      alias_mode: string | boolean;
+      skin_overrides: string | Record<string, SkinOverride>;
+      sync_desktop_shortcut: string | boolean;
+    }>,
+  ) =>
     request<Settings>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(body),

@@ -24,25 +24,33 @@ import {
   platformLabel,
 } from '../../utils/format';
 import type { BossKeyProps, SkinDefinition, SkinProps } from '../types';
-import './wps.css';
+import './writer.css';
 
-const WpsBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
-  <div className="boss-overlay boss-wps-overlay" aria-label="伪装工作文档">
-    <div className="boss-wps-titlebar">
-      <div className="boss-wps-title-left">
-        <span className="wps-logo" aria-hidden="true">
-          W
+const WriterDocIcon: React.FC = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="2.5" y="1.5" width="11" height="13" rx="1.6" stroke="#fff" strokeWidth="1.5" />
+    <rect x="4.8" y="4" width="6.4" height="2" rx="0.6" fill="#fff" />
+    <path d="M4.8 8.3h6.4M4.8 10.6h6.4M4.8 12.6h4.2" stroke="#fff" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+);
+
+const WriterBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
+  <div className="boss-overlay boss-wr-overlay" aria-label="伪装工作文档">
+    <div className="boss-wr-titlebar">
+      <div className="boss-wr-title-left">
+        <span className="wr-logo" aria-hidden="true">
+          <WriterDocIcon />
         </span>
         <span>
           <strong>2026 Q4 研发项目复盘与下阶段规划.docx</strong>{' '}
-          <span style={{ color: '#7d8694' }}>- WPS 文字</span>
+          <span style={{ color: '#7d8694' }}>- 文字工作台</span>
         </span>
       </div>
-      <button type="button" className="boss-wps-dismiss" onClick={onDismiss}>
+      <button type="button" className="boss-wr-dismiss" onClick={onDismiss}>
         按 ESC 返回
       </button>
     </div>
-    <div className="boss-wps-ribbon">
+    <div className="boss-wr-ribbon">
       <span style={{ color: '#2b6cb0', fontWeight: 600 }}>开始</span>
       <span>插入</span>
       <span>页面</span>
@@ -53,10 +61,10 @@ const WpsBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
         自动保存已开启 · 本地文档
       </span>
     </div>
-    <div className="boss-wps-scroll">
-      <div className="boss-wps-sheet" contentEditable suppressContentEditableWarning spellCheck={false}>
+    <div className="boss-wr-scroll">
+      <div className="boss-wr-sheet" contentEditable suppressContentEditableWarning spellCheck={false}>
         <h1>2026 Q4 研发项目复盘与下阶段规划</h1>
-        <div className="boss-wps-meta">文档状态：内部审阅草稿 · 最后编辑：今天 · 可直接点击正文输入</div>
+        <div className="boss-wr-meta">文档状态：内部审阅草稿 · 最后编辑：今天 · 可直接点击正文输入</div>
         <p>
           <strong>一、本季度核心目标达成情况</strong>
         </p>
@@ -86,7 +94,7 @@ type ZoomLevel = 90 | 100 | 110;
 
 const RULER_TICKS = ['0', '4', '8', '12', '16', '20', '24', '28', '32', '36', '40'];
 
-const WpsSkin: React.FC<SkinProps> = ({
+const WriterSkin: React.FC<SkinProps> = ({
   articles,
   sourceMap,
   selectedArticle,
@@ -187,19 +195,19 @@ const WpsSkin: React.FC<SkinProps> = ({
 
   return (
     <section
-      className={`skin-wps ${mobileReading ? 'mobile-reading' : ''}`}
-      aria-label="WPS 文字文档视图"
+      className={`skin-writer ${mobileReading ? 'mobile-reading' : ''}`}
+      aria-label="文字工作台文档视图"
     >
       {/* 1. Classic Desktop Title Bar */}
-      <header className="wps-titlebar">
-        <div className="wps-tb-left">
-          <span className="wps-logo" aria-hidden="true">
-            W
+      <header className="wr-titlebar">
+        <div className="wr-tb-left">
+          <span className="wr-logo" aria-hidden="true">
+            <WriterDocIcon />
           </span>
-          <div className="wps-qa-group wps-hide-mobile">
+          <div className="wr-qa-group wr-hide-mobile">
             <button
               type="button"
-              className="wps-qa-btn"
+              className="wr-qa-btn"
               title="新建单篇剪藏（贴链接自动抓取）"
               aria-label="新建单篇剪藏"
               onClick={() => onOpenManageModal('clip')}
@@ -208,7 +216,7 @@ const WpsSkin: React.FC<SkinProps> = ({
             </button>
             <button
               type="button"
-              className="wps-qa-btn"
+              className="wr-qa-btn"
               title="刷新博客与 X"
               aria-label="刷新博客与 X"
               disabled={syncingNonWechat}
@@ -217,20 +225,20 @@ const WpsSkin: React.FC<SkinProps> = ({
               <IconRefresh size="sm" className={syncingNonWechat ? 'spin' : ''} />
             </button>
           </div>
-          <div className="wps-doc-title" title={docFileName}>
-            {docFileName} <span className="wps-app-suffix">- WPS 文字</span>
+          <div className="wr-doc-title" title={docFileName}>
+            {docFileName} <span className="wr-app-suffix">- 文字工作台</span>
           </div>
         </div>
 
-        <div className="wps-tb-right">
+        <div className="wr-tb-right">
           <button
             type="button"
-            className={`wps-tb-chip ${aliasMode ? 'active' : ''}`}
+            className={`wr-tb-chip ${aliasMode ? 'active' : ''}`}
             title={aliasMode ? '当前：办公别名模式（点击切回真实作者名）' : '一键切换真实作者名 / 办公别名'}
             onClick={onToggleAlias}
           >
             <IconShield size="sm" />
-            <span className="wps-hide-mobile">{aliasMode ? '已隐身' : '办公别名'}</span>
+            <span className="wr-hide-mobile">{aliasMode ? '已隐身' : '办公别名'}</span>
           </button>
 
           <SkinSwitcher
@@ -238,43 +246,43 @@ const WpsSkin: React.FC<SkinProps> = ({
             activeSkinId={activeSkinId}
             onSwitchSkin={onSwitchSkin}
             placement="bottom-right"
-            triggerClassName="wps-tb-chip"
+            triggerClassName="wr-tb-chip"
             triggerTitle="切换伪装皮肤"
           >
-            <span className="wps-hide-half">皮肤：</span>
-            <span>{activeSkinMeta?.name || 'WPS 文字'}</span>
+            <span className="wr-hide-half">皮肤：</span>
+            <span>{activeSkinMeta?.name || '文字工作台'}</span>
             <IconChevronDown size="sm" />
           </SkinSwitcher>
 
           <button
             type="button"
-            className="wps-tb-chip"
+            className="wr-tb-chip"
             title="老板键（快捷键 ESC）"
             onClick={onToggleBossKey}
           >
             <IconEyeOff size="sm" />
-            <span className="wps-hide-half">ESC</span>
+            <span className="wr-hide-half">ESC</span>
           </button>
         </div>
       </header>
 
       {/* 2. Compact Classic Ribbon Toolbar */}
-      <nav className="wps-ribbon" aria-label="功能区">
-        <div className="wps-ribbon-tabs">
+      <nav className="wr-ribbon" aria-label="功能区">
+        <div className="wr-ribbon-tabs">
           <button
             type="button"
-            className="wps-rtab file-btn"
+            className="wr-rtab file-btn"
             title="新建单篇剪藏 / 万能链接抓取"
             onClick={() => onOpenManageModal('clip')}
           >
             文件
           </button>
-          <button type="button" className="wps-rtab active">
+          <button type="button" className="wr-rtab active">
             开始
           </button>
           <button
             type="button"
-            className="wps-rtab wps-hide-mobile"
+            className="wr-rtab wr-hide-mobile"
             title="切换 A4 页宽 / 宽屏页宽"
             onClick={() => setWideSheet((v) => !v)}
           >
@@ -282,7 +290,7 @@ const WpsSkin: React.FC<SkinProps> = ({
           </button>
           <button
             type="button"
-            className="wps-rtab wps-hide-half"
+            className="wr-rtab wr-hide-half"
             title="订阅源管理与办公别名"
             onClick={() => onOpenManageModal('sources')}
           >
@@ -290,47 +298,47 @@ const WpsSkin: React.FC<SkinProps> = ({
           </button>
         </div>
 
-        <span className="wps-ribbon-sep wps-hide-mobile" />
+        <span className="wr-ribbon-sep wr-hide-mobile" />
 
-        <div className="wps-ribbon-tools">
+        <div className="wr-ribbon-tools">
           <button
             type="button"
-            className={`wps-tool-btn ${outlineOpen ? 'active' : ''}`}
+            className={`wr-tool-btn ${outlineOpen ? 'active' : ''}`}
             title="显示 / 隐藏左侧导航窗格"
             onClick={() => setOutlineOpen((v) => !v)}
           >
             <IconLayout size="sm" />
-            <span className="wps-hide-half">大纲目录</span>
+            <span className="wr-hide-half">大纲目录</span>
           </button>
           <button
             type="button"
-            className={`wps-tool-btn wps-hide-mobile ${wideSheet ? 'active' : ''}`}
+            className={`wr-tool-btn wr-hide-mobile ${wideSheet ? 'active' : ''}`}
             title="切换 A4 纸宽 / 宽屏视图"
             onClick={() => setWideSheet((v) => !v)}
           >
-            <span className="wps-hide-half">{wideSheet ? '宽屏页宽' : 'A4 页宽'}</span>
+            <span className="wr-hide-half">{wideSheet ? '宽屏页宽' : 'A4 页宽'}</span>
           </button>
           <button
             type="button"
-            className="wps-tool-btn"
+            className="wr-tool-btn"
             title="将当前列表全部标为已读"
             onClick={() => onMarkAllRead(filtered.map((a) => a.id))}
           >
             <IconCheck size="sm" />
-            <span className="wps-hide-half">全部已读</span>
+            <span className="wr-hide-half">全部已读</span>
           </button>
           <button
             type="button"
-            className="wps-tool-btn wps-hide-mobile"
+            className="wr-tool-btn wr-hide-mobile"
             title="按需同步微信公众号"
             onClick={onOpenWeChatModal}
           >
             <IconMail size="sm" />
-            <span className="wps-hide-half">公众号同步</span>
+            <span className="wr-hide-half">公众号同步</span>
           </button>
           <button
             type="button"
-            className="wps-tool-btn wps-hide-half"
+            className="wr-tool-btn wr-hide-half"
             title="订阅源管理与单篇补录"
             onClick={() => onOpenManageModal('sources')}
           >
@@ -338,37 +346,37 @@ const WpsSkin: React.FC<SkinProps> = ({
             <span>源管理</span>
           </button>
 
-          <div className="wps-search-wrap">
-            <span className="wps-search-icon">
+          <div className="wr-search-wrap">
+            <span className="wr-search-icon">
               <IconSearch size="sm" />
             </span>
             <input
               id="wf-search-input"
-              className="wps-search-input"
+              className="wr-search-input"
               type="search"
               placeholder="查找文档内容…"
               autoComplete="off"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
             />
-            <span className="wps-search-kbd wps-hide-mobile">/</span>
+            <span className="wr-search-kbd wr-hide-mobile">/</span>
           </div>
         </div>
       </nav>
 
       {/* 3. Main Workspace */}
-      <div className="wps-workspace">
+      <div className="wr-workspace">
         <aside
-          className={`wps-nav-pane ${outlineOpen ? '' : 'collapsed'}`}
+          className={`wr-nav-pane ${outlineOpen ? '' : 'collapsed'}`}
           aria-label="文档大纲导航"
         >
-          <div className="wps-nav-hdr">
-            <span className="wps-nav-hdr-title">导航窗格 · 目录</span>
-            <span className="wps-nav-count">{filtered.length} 篇</span>
+          <div className="wr-nav-hdr">
+            <span className="wr-nav-hdr-title">导航窗格 · 目录</span>
+            <span className="wr-nav-count">{filtered.length} 篇</span>
           </div>
 
-          <div className="wps-nav-filters">
-            <div className="wps-cat-strip">
+          <div className="wr-nav-filters">
+            <div className="wr-cat-strip">
               {(
                 [
                   ['all', '全部'],
@@ -381,15 +389,15 @@ const WpsSkin: React.FC<SkinProps> = ({
                 <button
                   key={key}
                   type="button"
-                  className={`wps-cat-pill ${catFilter === key ? 'active' : ''}`}
+                  className={`wr-cat-pill ${catFilter === key ? 'active' : ''}`}
                   onClick={() => setCatFilter(key)}
                 >
                   {label}
                 </button>
               ))}
             </div>
-            <div className="wps-state-row">
-              <div className="wps-state-tabs">
+            <div className="wr-state-row">
+              <div className="wr-state-tabs">
                 {(
                   [
                     ['all', '全部'],
@@ -400,7 +408,7 @@ const WpsSkin: React.FC<SkinProps> = ({
                   <button
                     key={key}
                     type="button"
-                    className={`wps-state-tab ${stateFilter === key ? 'active' : ''}`}
+                    className={`wr-state-tab ${stateFilter === key ? 'active' : ''}`}
                     onClick={() => setStateFilter(key)}
                   >
                     {label}
@@ -411,7 +419,7 @@ const WpsSkin: React.FC<SkinProps> = ({
             </div>
           </div>
 
-          <div className="wps-outline-list scroll-y">
+          <div className="wr-outline-list scroll-y">
             {filtered.length === 0 ? (
               <div className="empty-state" style={{ padding: '28px 12px', fontSize: 12 }}>
                 当前筛选下暂无文档
@@ -427,23 +435,23 @@ const WpsSkin: React.FC<SkinProps> = ({
                     key={a.id}
                     type="button"
                     data-art-id={a.id}
-                    className={`wps-outline-item ${isSelected ? 'selected' : ''} ${
+                    className={`wr-outline-item ${isSelected ? 'selected' : ''} ${
                       a.is_read ? '' : 'unread'
                     }`}
                     onClick={() => onSelectArticle(a.id, true)}
                   >
-                    <div className="wps-item-top">
-                      {!a.is_read && <span className="wps-unread-dot" aria-label="未读" />}
-                      <span className="wps-item-title">{a.title}</span>
+                    <div className="wr-item-top">
+                      {!a.is_read && <span className="wr-unread-dot" aria-label="未读" />}
+                      <span className="wr-item-title">{a.title}</span>
                       {a.is_starred && (
-                        <span className="wps-item-star" title="已星标">
+                        <span className="wr-item-star" title="已星标">
                           ★
                         </span>
                       )}
                     </div>
-                    <div className="wps-item-meta">
-                      <span className="wps-item-src">
-                        <span className={`wps-mini-tag ${a.platform === 'clip' ? 'clip' : ''}`}>
+                    <div className="wr-item-meta">
+                      <span className="wr-item-src">
+                        <span className={`wr-mini-tag ${a.platform === 'clip' ? 'clip' : ''}`}>
                           {platformLabel(a.platform)}
                         </span>
                         <span>{srcLabel}</span>
@@ -461,21 +469,21 @@ const WpsSkin: React.FC<SkinProps> = ({
         </aside>
 
         {/* Center-Right A4 Paper Canvas */}
-        <main className="wps-editor-col">
-          <div className="wps-ruler" aria-hidden="true">
-            <div className={`wps-ruler-track ${wideSheet ? 'wide' : ''}`}>
-              <div className="wps-ruler-margins" />
+        <main className="wr-editor-col">
+          <div className="wr-ruler" aria-hidden="true">
+            <div className={`wr-ruler-track ${wideSheet ? 'wide' : ''}`}>
+              <div className="wr-ruler-margins" />
               {RULER_TICKS.map((t) => (
                 <span key={t}>{t}</span>
               ))}
             </div>
           </div>
 
-          <div className="wps-paper-scroll scroll-y" ref={paperScrollRef}>
-            <article className={`wps-a4-sheet zoom-${zoom} ${wideSheet ? 'wide' : ''}`}>
+          <div className="wr-paper-scroll scroll-y" ref={paperScrollRef}>
+            <article className={`wr-a4-sheet zoom-${zoom} ${wideSheet ? 'wide' : ''}`}>
               <button
                 type="button"
-                className="wps-mobile-back"
+                className="wr-mobile-back"
                 onClick={() => onMobileReadingChange(false)}
               >
                 <IconChevronLeft size="sm" />
@@ -486,10 +494,10 @@ const WpsSkin: React.FC<SkinProps> = ({
                 <div className="empty-state">请从左侧导航窗格选择一篇文档开始阅读</div>
               ) : (
                 <>
-                  <header className="wps-doc-header">
-                    <div className="wps-doc-kicker">
+                  <header className="wr-doc-header">
+                    <div className="wr-doc-kicker">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span className={`wps-doc-badge ${cur.platform === 'clip' ? 'clip' : ''}`}>
+                        <span className={`wr-doc-badge ${cur.platform === 'clip' ? 'clip' : ''}`}>
                           {platformLabel(cur.platform)}
                         </span>
                         <span style={{ fontWeight: 500, color: '#3e4756' }}>{curLabel}</span>
@@ -499,11 +507,11 @@ const WpsSkin: React.FC<SkinProps> = ({
                         约 {curWords} 字 · 预计 {estMin} 分钟
                       </span>
                     </div>
-                    <h1 className="wps-doc-h1">{cur.title}</h1>
-                    <div className="wps-doc-actions">
+                    <h1 className="wr-doc-h1">{cur.title}</h1>
+                    <div className="wr-doc-actions">
                       <button
                         type="button"
-                        className={`wps-act-btn ${cur.is_starred ? 'starred' : ''}`}
+                        className={`wr-act-btn ${cur.is_starred ? 'starred' : ''}`}
                         onClick={() => onToggleStar(cur)}
                       >
                         <IconStar size="sm" />
@@ -511,7 +519,7 @@ const WpsSkin: React.FC<SkinProps> = ({
                       </button>
                       <button
                         type="button"
-                        className="wps-act-btn"
+                        className="wr-act-btn"
                         onClick={() => onToggleRead(cur)}
                       >
                         <IconCheck size="sm" />
@@ -519,7 +527,7 @@ const WpsSkin: React.FC<SkinProps> = ({
                       </button>
                       <button
                         type="button"
-                        className="wps-act-btn"
+                        className="wr-act-btn"
                         onClick={() => onCopyText(cur)}
                       >
                         <IconCopy size="sm" />
@@ -527,7 +535,7 @@ const WpsSkin: React.FC<SkinProps> = ({
                       </button>
                       {cur.url && cur.url.startsWith('http') && (
                         <a
-                          className="wps-act-btn"
+                          className="wr-act-btn"
                           href={cur.url}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -547,26 +555,26 @@ const WpsSkin: React.FC<SkinProps> = ({
         </main>
       </div>
 
-      {/* 4. Bottom WPS Status Bar */}
-      <footer className="wps-statusbar">
-        <div className="wps-sb-left">
+      {/* 4. Bottom Status Bar */}
+      <footer className="wr-statusbar">
+        <div className="wr-sb-left">
           <span>
             第 1 页 / 共 {totalPages} 页
           </span>
           <span>正文 {curWords} 字</span>
-          <span className="wps-hide-mobile">未读 {unreadTotal} 篇</span>
-          <span className="wps-sb-sync wps-hide-half">
+          <span className="wr-hide-mobile">未读 {unreadTotal} 篇</span>
+          <span className="wr-sb-sync wr-hide-half">
             博客/X {rssSyncText} · 公众号 {wxSyncText}
           </span>
         </div>
-        <div className="wps-sb-right">
-          <span className="wps-hide-mobile">阅读视图</span>
-          <div className="wps-zoom-sel" aria-label="缩放比例">
+        <div className="wr-sb-right">
+          <span className="wr-hide-mobile">阅读视图</span>
+          <div className="wr-zoom-sel" aria-label="缩放比例">
             {([90, 100, 110] as const).map((level) => (
               <button
                 key={level}
                 type="button"
-                className={`wps-zoom-btn ${zoom === level ? 'active' : ''}`}
+                className={`wr-zoom-btn ${zoom === level ? 'active' : ''}`}
                 onClick={() => setZoom(level)}
               >
                 {level}%
@@ -579,24 +587,24 @@ const WpsSkin: React.FC<SkinProps> = ({
   );
 };
 
-const wpsSkin: SkinDefinition = {
+const writerSkin: SkinDefinition = {
   meta: {
-    id: 'wps',
-    name: 'WPS 文字',
-    shortLabel: 'WPS',
+    id: 'writer',
+    name: '文字工作台',
+    shortLabel: '文档',
     description: 'A4 文档画布 · 复盘文档老板键',
     order: 3,
   },
   getDocumentTitle: (unread, bossKey) =>
     bossKey
-      ? '2026 Q4 研发项目复盘与下阶段规划.docx - WPS 文字'
+      ? '2026 Q4 研发项目复盘与下阶段规划.docx - 文字工作台'
       : unread > 0
-        ? `文档工作台 (${unread}) - WPS 文字`
-        : '文档工作台 - WPS 文字',
+        ? `文档工作台 (${unread}) - 文字`
+        : '文档工作台 - 文字',
   getFaviconSvg: () =>
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#c84b31"/><text x="16" y="22" font-family="Arial,sans-serif" font-size="18" font-weight="700" text-anchor="middle" fill="#fff">W</text></svg>',
-  Component: WpsSkin,
-  BossKeyComponent: WpsBossKey,
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#c84b31"/><rect x="8" y="6" width="16" height="20" rx="2" fill="none" stroke="#fff" stroke-width="2"/><rect x="11" y="9.5" width="10" height="3.2" rx="0.8" fill="#fff"/><path d="M11 16h10M11 19.5h10M11 22.8h6.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  Component: WriterSkin,
+  BossKeyComponent: WriterBossKey,
 };
 
-export default wpsSkin;
+export default writerSkin;

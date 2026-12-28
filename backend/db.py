@@ -11,13 +11,68 @@ from typing import Any
 
 from backend import config as cfg
 
+LEGACY_SKIN_MAP: dict[str, str] = {
+    "outlook": "mail",
+    "feishu": "docs",
+    "wps": "writer",
+}
+VALID_BUILTIN_SKINS: tuple[str, ...] = ("mail", "docs", "writer")
+ALLOWED_OVERRIDE_FIELDS: tuple[str, ...] = ("app_title", "boss_title", "icon_path")
+
 DEFAULT_SETTINGS: dict[str, str] = {
-    "active_skin": "outlook",
+    "active_skin": "mail",
     "alias_mode": "false",
     "auto_sync_on_startup": "false",
+    "skin_overrides": "{}",
+    "sync_desktop_shortcut": "true",
     "last_non_wechat_sync": "",
     "last_wechat_sync": "",
 }
+
+
+def normalize_skin_id(skin_id: str | None) -> str:
+    """Normalize skin IDs, mapping legacy trademarked names to canonical IDs."""
+    cleaned = (skin_id or "").strip().lower()
+    if not cleaned:
+        return "mail"
+    return LEGACY_SKIN_MAP.get(cleaned, cleaned)
+
+
+def normalize_skin_overrides(raw: Any) -> dict[str, dict[str, str]]:
+    """Validate and normalize per-skin local appearance overrides.
+
+    Accepts a JSON string or dict. Raises ValueError for malformed JSON or non-dict payloads.
+    """
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError("skin_overrides 必须是合法的 JSON 对象") from exc
+    elif isinstance(raw, dict):
+        parsed = raw
+    else:
+        raise ValueError("skin_overrides 必须是对象或 JSON 字符串")
+
+    if not isinstance(parsed, dict):
+        raise ValueError("skin_overrides 必须是对象")
+
+    normalized: dict[str, dict[str, str]] = {}
+    for k, v in parsed.items():
+        if not isinstance(v, dict):
+            continue
+        skin_key = normalize_skin_id(str(k))
+        entry: dict[str, str] = {}
+        for field in ALLOWED_OVERRIDE_FIELDS:
+            val = v.get(field)
+            if isinstance(val, str):
+                trimmed = val.strip()
+                if trimmed:
+                    entry[field] = trimmed
+        if entry:
+            normalized[skin_key] = entry
+    return normalized
 
 FALLBACK_CLIP_SOURCE: dict[str, Any] = {
     "id": "clip_web",
@@ -284,6 +339,12 @@ def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
     for r in rows:
         if r["key"] != "seeded_v1":
             out[r["key"]] = r["value"]
+    out["active_skin"] = normalize_skin_id(out.get("active_skin"))
+    try:
+        overrides = normalize_skin_overrides(out.get("skin_overrides"))
+        out["skin_overrides"] = json.dumps(overrides, ensure_ascii=False, separators=(",", ":"))
+    except ValueError:
+        out["skin_overrides"] = "{}"
     return out
 
 

@@ -24,9 +24,9 @@ import {
   platformLabel,
 } from '../../utils/format';
 import type { BossKeyProps, SkinDefinition, SkinProps } from '../types';
-import './feishu.css';
+import './docs.css';
 
-const FeishuBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
+const DocsBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
   <div className="boss-overlay">
     <div className="boss-fs-bar">
       <span>云文档 / 团队空间 / 周会纪要</span>
@@ -67,7 +67,7 @@ const FeishuBossKey: React.FC<BossKeyProps> = ({ onDismiss }) => (
   </div>
 );
 
-const FeishuSkin: React.FC<SkinProps> = ({
+const DocsSkin: React.FC<SkinProps> = ({
   articles,
   sources,
   sourceMap,
@@ -140,8 +140,8 @@ const FeishuSkin: React.FC<SkinProps> = ({
 
   return (
     <section
-      className={`skin-feishu ${mobileReading ? 'mobile-reading' : ''}`}
-      aria-label="飞书云文档视图"
+      className={`skin-docs ${mobileReading ? 'mobile-reading' : ''}`}
+      aria-label="云端文档视图"
     >
       <aside className="fs-rail" aria-label="主导航">
         <div className="fs-avatar" title="本地工作区">
@@ -435,19 +435,19 @@ const FeishuSkin: React.FC<SkinProps> = ({
   );
 };
 
-const feishuSkin: SkinDefinition = {
+const docsSkin: SkinDefinition = {
   meta: {
-    id: 'feishu',
-    name: '飞书云文档',
-    shortLabel: '飞书',
+    id: 'docs',
+    name: '云端文档',
+    shortLabel: '云文档',
     description: '极简窄侧栏 + 居中云文档白纸沉浸阅读',
     order: 2,
   },
-  getDocumentTitle: (_unread, bossKey) => (bossKey ? '项目周会纪要 - 飞书云文档' : '云文档 - 飞书'),
+  getDocumentTitle: (_unread, bossKey) => (bossKey ? '项目周会纪要 - 云端文档' : '云端文档 - 团队空间'),
   getFaviconSvg: () =>
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3370ff"/><path d="M9 11h14M9 16h10M9 21h12" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>',
-  Component: FeishuSkin,
-  BossKeyComponent: FeishuBossKey,
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3370ff"/><path d="M9 6h9l5 5v15H9V6z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M18 6v5h5" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/><path d="M12.5 16h7M12.5 20h7M12.5 23.5h4.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  Component: DocsSkin,
+  BossKeyComponent: DocsBossKey,
 };
 
-export default feishuSkin;
+export default docsSkin;

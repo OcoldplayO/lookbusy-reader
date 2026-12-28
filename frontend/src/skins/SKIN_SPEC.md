@@ -1,6 +1,6 @@
 # LookBusy Reader 插件化皮肤开发规范（SKIN_SPEC）
 
-LookBusy Reader 采用 **目录即插件（Zero-Config Plugin）** 的皮肤自动发现机制。以后新增任意一套伪装皮肤（如 WPS 文字、Notion、Linear、企业微信、Slack、Excel 等），只需按以下 6 条规则创建一个独立目录即可自动生效，**无需修改 `App.tsx`、注册表或任何后端代码**。
+LookBusy Reader 采用 **目录即插件（Zero-Config Plugin）** 的皮肤自动发现机制。以后新增任意一套原创办公风格伪装皮肤（如邮箱、云文档、表格、笔记、协作看板等），只需按以下 6 条规则创建一个独立目录即可自动生效，**无需修改 `App.tsx`、注册表或任何后端代码**。
 
 ---
 
@@ -28,7 +28,7 @@ import.meta.glob('./[a-z]*/index.tsx', { eager: true })
 | 字段 | 类型 / 职责 |
 | :--- | :--- |
 | `meta` | `{ id, name, shortLabel, description, order? }`。`id` 必须全局唯一且与目录名一致。 |
-| `getDocumentTitle(unreadCount, bossKey)` | 动态返回浏览器标签页标题（如 `收件箱 (3) - Outlook`、`文档.docx - WPS 文字`），老板键激活时须返回完全伪装的办公标题。 |
+| `getDocumentTitle(unreadCount, bossKey)` | 动态返回浏览器标签页标题（如 `收件箱 (3) - 邮件工作台`、`文档工作台 - 文字`），老板键激活时须返回完全伪装的办公标题。 |
 | `getFaviconSvg()` | 返回纯内联 SVG 字符串（**零外链**），核心会自动转为 Data URI 替换标签页图标。 |
 | `Component` | 主阅读器组件，类型为 `React.FC<SkinProps>`。 |
 | `BossKeyComponent` | 按 `ESC` 时 0ms 瞬切的伪装空状态/可编辑文档组件，类型为 `React.FC<BossKeyProps>`（须提供点击或按 `ESC` 调用 `onDismiss` 返回）。 |
@@ -46,8 +46,8 @@ import.meta.glob('./[a-z]*/index.tsx', { eager: true })
 
 ## 3. 样式隔离与视觉审美规范
 
-- **严格作用域隔离**：顶层容器必须加上 `.skin-<skin-id>` 类名，该皮肤 CSS 的所有选择器都必须以 `.skin-<skin-id>` 或专属前缀（如 `.wps-`、`.ol-`、`.fs-`）开头，禁止污染全局样式或其他皮肤。
-- **零外部 CDN**：严禁引用任何外部字体（Google Fonts）、图标库（CDN iconfont）、外部图片或 JS/CSS。图标统一复用 `src/components/Icons.tsx` 或内联 SVG。
+- **严格作用域隔离**：顶层容器必须加上 `.skin-<skin-id>` 类名，该皮肤 CSS 的所有选择器都必须以 `.skin-<skin-id>` 或专属前缀（如 `.wr-`、`.ol-`、`.fs-`）开头，禁止污染全局样式或其他皮肤。
+- **零外部 CDN**：严禁引用任何外部字体（Google Fonts）、图标库（CDN iconfont）、外部图片或 JS/CSS。图标统一复用 `src/components/Icons.tsx` 或原创内联 SVG，禁止嵌入第三方商标与官方 Logo。
 - **克制办公审美（De-AI Aesthetic）**：优先采用极简冷灰、淡蓝或低饱和办公软件原色，还原真实办公客户端的排版密度与层级，禁止高饱和度刺眼原色与花哨渐变。
 
 ---
@@ -76,7 +76,7 @@ import.meta.glob('./[a-z]*/index.tsx', { eager: true })
 - **窄屏/移动端（`<= 739px`）**：采用主从切换（列表视图 ↔ 阅读视图），由 `mobileReading` 与 `onMobileReadingChange` 控制，阅读页顶部必须提供明确的「返回列表」按钮。
 
 ### 5.3 老板键（`BossKeyComponent`）
-应与主皮肤属于同一办公软件家族（如 Outlook → 空收件箱待办；飞书 → 可编辑会议纪要；WPS → 可编辑 A4 年度复盘文档），做到路人一眼扫过毫无破绽。
+应与主皮肤属于同一办公风格家族（如 `mail` 经典蓝邮件 → 空收件箱待办；`docs` 云端文档 → 可编辑周会纪要；`writer` 文字工作台 → 可编辑 A4 年度复盘文档），做到路人一眼扫过毫无破绽。
 
 ---
 

@@ -3,22 +3,75 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
+import sys
 
 import httpx
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-CONFIG_DIR = ROOT_DIR / "config"
-LOCAL_SOURCES_PATH = CONFIG_DIR / "sources.local.json"
-EXAMPLE_SOURCES_PATH = CONFIG_DIR / "sources.example.json"
 
-DATA_DIR = ROOT_DIR / "data"
-DB_PATH = DATA_DIR / "workfeed.db"
-SECRETS_DIR = DATA_DIR / ".secrets"
 
-WEREAD_SESSION_PATH = SECRETS_DIR / "weread_session.json"
-MP_SESSION_PATH = SECRETS_DIR / "wx_mp_session.json"
-FRONTEND_DIST_DIR = ROOT_DIR / "frontend" / "dist"
+def resolve_runtime_paths(
+    *,
+    frozen: bool,
+    meipass: Path | None = None,
+    exe_path: Path | None = None,
+    data_dir_env: str | None = None,
+) -> dict[str, Path]:
+    """Resolve read-only bundle paths vs writable runtime paths (dev & PyInstaller)."""
+    bundle_dir = Path(meipass).resolve() if (frozen and meipass is not None) else ROOT_DIR
+    runtime_dir = (
+        Path(exe_path).resolve().parent if (frozen and exe_path is not None) else ROOT_DIR
+    )
+    config_dir = runtime_dir / "config"
+    example_sources_path = (
+        (bundle_dir / "config" / "sources.example.json")
+        if frozen
+        else (config_dir / "sources.example.json")
+    )
+    env_data = (data_dir_env or "").strip()
+    data_dir = Path(env_data).expanduser() if env_data else (runtime_dir / "data")
+    secrets_dir = data_dir / ".secrets"
+    return {
+        "bundle_dir": bundle_dir,
+        "runtime_dir": runtime_dir,
+        "config_dir": config_dir,
+        "local_sources_path": config_dir / "sources.local.json",
+        "example_sources_path": example_sources_path,
+        "data_dir": data_dir,
+        "db_path": data_dir / "workfeed.db",
+        "secrets_dir": secrets_dir,
+        "weread_session_path": secrets_dir / "weread_session.json",
+        "mp_session_path": secrets_dir / "wx_mp_session.json",
+        "frontend_dist_dir": bundle_dir / "frontend" / "dist",
+        "icons_dir": bundle_dir / "assets" / "icons",
+    }
+
+
+_IS_FROZEN = bool(getattr(sys, "frozen", False))
+_MEIPASS_RAW = getattr(sys, "_MEIPASS", None)
+_PATHS = resolve_runtime_paths(
+    frozen=_IS_FROZEN,
+    meipass=Path(_MEIPASS_RAW) if _MEIPASS_RAW else None,
+    exe_path=Path(sys.executable) if _IS_FROZEN else None,
+    data_dir_env=os.environ.get("LOOKBUSY_DATA_DIR"),
+)
+
+BUNDLE_DIR = _PATHS["bundle_dir"]
+RUNTIME_DIR = _PATHS["runtime_dir"]
+CONFIG_DIR = _PATHS["config_dir"]
+LOCAL_SOURCES_PATH = _PATHS["local_sources_path"]
+EXAMPLE_SOURCES_PATH = _PATHS["example_sources_path"]
+
+DATA_DIR = _PATHS["data_dir"]
+DB_PATH = _PATHS["db_path"]
+SECRETS_DIR = _PATHS["secrets_dir"]
+
+WEREAD_SESSION_PATH = _PATHS["weread_session_path"]
+MP_SESSION_PATH = _PATHS["mp_session_path"]
+FRONTEND_DIST_DIR = _PATHS["frontend_dist_dir"]
+ICONS_DIR = _PATHS["icons_dir"]
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "

@@ -200,3 +200,47 @@ def test_example_sources_file_is_clean_and_valid() -> None:
         assert item["platform"] in allowed_platforms
     # Example file should contain only public demo/archive entries (no personal social handles).
     assert all(item["platform"] in {"blog", "clip"} for item in sources)
+
+
+def test_resolve_runtime_paths_dev_frozen_and_env(tmp_path: Path) -> None:
+    dev = cfg.resolve_runtime_paths(frozen=False)
+    assert dev["bundle_dir"] == cfg.ROOT_DIR
+    assert dev["runtime_dir"] == cfg.ROOT_DIR
+    assert dev["data_dir"] == cfg.ROOT_DIR / "data"
+    assert dev["icons_dir"] == cfg.ROOT_DIR / "assets" / "icons"
+
+    meipass = tmp_path / "_internal"
+    exe_file = tmp_path / "app" / "LookBusyReader.exe"
+    frozen = cfg.resolve_runtime_paths(frozen=True, meipass=meipass, exe_path=exe_file)
+    assert frozen["bundle_dir"] == meipass.resolve()
+    assert frozen["runtime_dir"] == exe_file.resolve().parent
+    assert frozen["frontend_dist_dir"] == meipass.resolve() / "frontend" / "dist"
+    assert frozen["icons_dir"] == meipass.resolve() / "assets" / "icons"
+    assert frozen["example_sources_path"] == meipass.resolve() / "config" / "sources.example.json"
+    assert frozen["data_dir"] == exe_file.resolve().parent / "data"
+
+    custom_data = tmp_path / "custom-data"
+    override = cfg.resolve_runtime_paths(
+        frozen=True,
+        meipass=meipass,
+        exe_path=exe_file,
+        data_dir_env=str(custom_data),
+    )
+    assert override["data_dir"] == custom_data
+    assert override["db_path"] == custom_data / "workfeed.db"
+
+
+def test_pick_available_port_ephemeral_and_fallback() -> None:
+    import socket
+
+    from backend.server_entry import pick_available_port
+
+    ephemeral = pick_available_port("127.0.0.1", 0)
+    assert 1 <= ephemeral <= 65535
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        busy_port = occupied.getsockname()[1]
+        chosen = pick_available_port("127.0.0.1", busy_port, allow_fallback=True)
+        assert chosen != busy_port
+        assert 1 <= chosen <= 65535

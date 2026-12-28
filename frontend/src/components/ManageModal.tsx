@@ -1,13 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../api';
-import type { Article, Platform, Source } from '../types';
+import { api, apiUrl } from '../api';
+import type { SkinMeta } from '../skins/types';
+import type { Article, Platform, Settings, SkinOverride, Source } from '../types';
 import { platformLabel, sourceStrategyText } from '../utils/format';
 import { IconClose, IconTrash } from './Icons';
 
+type ManageTab = 'sources' | 'clip' | 'appearance';
+
+function parseOverrides(raw?: string): Record<string, SkinOverride> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, SkinOverride>;
+  } catch {
+    return {};
+  }
+}
+
 interface ManageModalProps {
   open: boolean;
-  initialTab: 'sources' | 'clip';
+  initialTab: ManageTab;
   sources: Source[];
+  settings: Settings;
+  activeSkinId: string;
+  availableSkins: SkinMeta[];
+  onSettingsUpdated: (settings: Settings) => void;
   onClose: () => void;
   onSourcesChanged: () => Promise<void>;
   onClipCreated: (article: Article) => void;
@@ -18,12 +36,16 @@ export const ManageModal: React.FC<ManageModalProps> = ({
   open,
   initialTab,
   sources,
+  settings,
+  activeSkinId,
+  availableSkins,
+  onSettingsUpdated,
   onClose,
   onSourcesChanged,
   onClipCreated,
   onToast,
 }) => {
-  const [tab, setTab] = useState<'sources' | 'clip'>(initialTab);
+  const [tab, setTab] = useState<ManageTab>(initialTab);
   const [aliasDrafts, setAliasDrafts] = useState<Record<string, string>>({});
 
   // Add source form
@@ -41,7 +63,23 @@ export const ManageModal: React.FC<ManageModalProps> = ({
   const [clipBody, setClipBody] = useState('');
   const [savingClip, setSavingClip] = useState(false);
 
+  // Appearance overrides form
+  const [editSkinId, setEditSkinId] = useState(activeSkinId);
+  const [ovAppTitle, setOvAppTitle] = useState('');
+  const [ovBossTitle, setOvBossTitle] = useState('');
+  const [ovIconPath, setOvIconPath] = useState('');
+  const [savingAppearance, setSavingAppearance] = useState(false);
+  const [previewNonce, setPreviewNonce] = useState(0);
+
   const [errorMsg, setErrorMsg] = useState('');
+
+  const syncOverrideDraft = (skinId: string, rawOverrides?: string) => {
+    const map = parseOverrides(rawOverrides);
+    const cur = map[skinId] || {};
+    setOvAppTitle(cur.app_title || '');
+    setOvBossTitle(cur.boss_title || '');
+    setOvIconPath(cur.icon_path || '');
+  };
 
   useEffect(() => {
     if (open) {
@@ -52,8 +90,11 @@ export const ManageModal: React.FC<ManageModalProps> = ({
         drafts[s.id] = s.alias;
       });
       setAliasDrafts(drafts);
+      setEditSkinId(activeSkinId);
+      syncOverrideDraft(activeSkinId, settings.skin_overrides);
+      setPreviewNonce((n) => n + 1);
     }
-  }, [open, initialTab, sources]);
+  }, [open, initialTab, sources, activeSkinId, settings.skin_overrides]);
 
   if (!open) return null;
 
@@ -144,6 +185,51 @@ export const ManageModal: React.FC<ManageModalProps> = ({
     }
   };
 
+  const handleSaveAppearance = async () => {
+    setErrorMsg('');
+    setSavingAppearance(true);
+    try {
+      const nextMap = { ...parseOverrides(settings.skin_overrides) };
+      const entry: SkinOverride = {};
+      if (ovAppTitle.trim()) entry.app_title = ovAppTitle.trim();
+      if (ovBossTitle.trim()) entry.boss_title = ovBossTitle.trim();
+      if (ovIconPath.trim()) entry.icon_path = ovIconPath.trim();
+      if (Object.keys(entry).length > 0) {
+        nextMap[editSkinId] = entry;
+      } else {
+        delete nextMap[editSkinId];
+      }
+      const updated = await api.patchSettings({ skin_overrides: nextMap });
+      onSettingsUpdated(updated);
+      setPreviewNonce((n) => n + 1);
+      onToast('已保存当前皮肤外观配置（仅本地生效）');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingAppearance(false);
+    }
+  };
+
+  const handleResetAppearance = async () => {
+    setErrorMsg('');
+    setSavingAppearance(true);
+    try {
+      const nextMap = { ...parseOverrides(settings.skin_overrides) };
+      delete nextMap[editSkinId];
+      const updated = await api.patchSettings({ skin_overrides: nextMap });
+      onSettingsUpdated(updated);
+      setOvAppTitle('');
+      setOvBossTitle('');
+      setOvIconPath('');
+      setPreviewNonce((n) => n + 1);
+      onToast('已恢复当前皮肤默认标题与图标');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingAppearance(false);
+    }
+  };
+
   return (
     <div
       className="modal-mask"
@@ -183,6 +269,16 @@ export const ManageModal: React.FC<ManageModalProps> = ({
           >
             单篇补录 / 剪藏
           </button>
+          <button
+            type="button"
+            className={`modal-tab ${tab === 'appearance' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('appearance');
+              setErrorMsg('');
+            }}
+          >
+            外观与伪装
+          </button>
         </div>
 
         <div className="modal-body">
@@ -217,7 +313,11 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                 <span style={{ fontSize: 12, color: '#605e5c' }}>
                   编辑「办公别名」后失焦或回车自动保存，开启顶栏「办公别名」即可即时隐身：
                 </span>
-                <a className="btn" href="/api/opml" download="lookbusy-reader-subscriptions.opml">
+                <a
+                  className="btn"
+                  href={apiUrl('/api/opml')}
+                  download="lookbusy-reader-subscriptions.opml"
+                >
                   导出博客 OPML
                 </a>
               </div>
@@ -334,7 +434,7 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                 </button>
               </div>
             </>
-          ) : (
+          ) : tab === 'clip' ? (
             <>
               <div
                 style={{
@@ -410,6 +510,117 @@ export const ManageModal: React.FC<ManageModalProps> = ({
               >
                 {savingClip ? '正在抓取/保存…' : '保存并立即打开阅读'}
               </button>
+            </>
+          ) : (
+            <>
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 6,
+                  background: '#f5f7fa',
+                  border: '1px solid #e2e6ed',
+                  fontSize: 12,
+                  color: '#4e5969',
+                  marginBottom: 14,
+                  lineHeight: 1.6,
+                }}
+              >
+                所有自定义标题与本地图标路径仅保存在 Git 忽略的 <code>data/</code> 目录中。
+                浏览器模式下立即生效于标签页标题与图标；阶段二桌面客户端将自动复用同一份配置同步窗口、任务栏、托盘与桌面快捷方式图标。
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 14,
+                  marginBottom: 14,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <img
+                  src={apiUrl(
+                    `/api/appearance/icon/${encodeURIComponent(editSkinId)}?v=${previewNonce}`,
+                  )}
+                  alt="当前皮肤图标预览"
+                  width={48}
+                  height={48}
+                  style={{
+                    borderRadius: 10,
+                    border: '1px solid var(--border)',
+                    background: '#fff',
+                    objectFit: 'contain',
+                    flexShrink: 0,
+                  }}
+                />
+                <div className="field" style={{ marginBottom: 0, flex: 1, minWidth: 200 }}>
+                  <label>选择要定制的皮肤</label>
+                  <select
+                    className="select"
+                    value={editSkinId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setEditSkinId(nextId);
+                      syncOverrideDraft(nextId, settings.skin_overrides);
+                    }}
+                  >
+                    {availableSkins.map((skin) => (
+                      <option key={skin.id} value={skin.id}>
+                        {skin.name}（{skin.id}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="field">
+                <label>自定义窗口标题（正常状态，留空使用默认）</label>
+                <input
+                  className="input"
+                  placeholder="例如：收件箱 - 办公邮件"
+                  value={ovAppTitle}
+                  onChange={(e) => setOvAppTitle(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label>自定义老板键标题（按 ESC 时显示，留空使用默认）</label>
+                <input
+                  className="input"
+                  placeholder="例如：2026 Q4 项目排期.docx"
+                  value={ovBossTitle}
+                  onChange={(e) => setOvBossTitle(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label>本地自定义图标路径（支持 .ico / .png / .svg，≤ 2 MB）</label>
+                <input
+                  className="input"
+                  placeholder="例如：D:\Icons\my_office.ico（留空使用内置原创图标）"
+                  value={ovIconPath}
+                  onChange={(e) => setOvIconPath(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveAppearance}
+                  disabled={savingAppearance}
+                >
+                  {savingAppearance ? '保存中…' : '保存当前皮肤外观'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleResetAppearance}
+                  disabled={savingAppearance}
+                >
+                  恢复默认
+                </button>
+              </div>
             </>
           )}
         </div>
