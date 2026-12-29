@@ -79,6 +79,33 @@ export async function executeCloseAction(action: 'tray' | 'exit'): Promise<void>
   await invoke('execute_close_action', { action });
 }
 
+export async function setWindowFullscreen(fullscreen: boolean): Promise<boolean> {
+  if (isDesktopApp()) {
+    return await invoke<boolean>('set_window_fullscreen', { fullscreen });
+  }
+  if (fullscreen) {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    }
+    return Boolean(document.fullscreenElement);
+  }
+  if (document.fullscreenElement && document.exitFullscreen) {
+    await document.exitFullscreen();
+  }
+  return Boolean(document.fullscreenElement);
+}
+
+export async function isWindowFullscreen(): Promise<boolean> {
+  if (isDesktopApp()) {
+    try {
+      return await invoke<boolean>('is_window_fullscreen');
+    } catch {
+      return false;
+    }
+  }
+  return Boolean(document.fullscreenElement);
+}
+
 export async function subscribeDesktopEvents(handlers: {
   onCloseRequested?: () => void;
   onSwitchSkin?: (skinId: string) => void;

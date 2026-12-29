@@ -28,19 +28,37 @@ impl Default for WindowState {
     }
 }
 
-pub fn normalize_skin_id(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "outlook" | "mail" => "mail",
-        "feishu" | "docs" => "docs",
-        "wps" | "writer" => "writer",
-        _ => "mail",
+pub fn normalize_skin_id(raw: &str) -> String {
+    let cleaned = raw.trim().to_ascii_lowercase();
+    match cleaned.as_str() {
+        "outlook" | "mail" => "mail".to_string(),
+        "feishu" | "docs" => "docs".to_string(),
+        "wps" | "writer" => "writer".to_string(),
+        "mono" | "mono-dark" => "mono-dark".to_string(),
+        other => {
+            let valid_len = !other.is_empty() && other.len() <= 48;
+            let mut chars = other.chars();
+            let valid_start = chars
+                .next()
+                .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                .unwrap_or(false);
+            let valid_rest = chars.all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
+            });
+            if valid_len && valid_start && valid_rest {
+                other.to_string()
+            } else {
+                "mail".to_string()
+            }
+        }
     }
 }
 
 pub fn resolve_builtin_icon_paths(icons_dir: &Path, skin_id: &str) -> (PathBuf, PathBuf) {
     let canonical = normalize_skin_id(skin_id);
-    let skin_png = icons_dir.join(format!("skin_{canonical}.png"));
-    let skin_ico = icons_dir.join(format!("skin_{canonical}.ico"));
+    let stem = canonical.replace('-', "_");
+    let skin_png = icons_dir.join(format!("skin_{stem}.png"));
+    let skin_ico = icons_dir.join(format!("skin_{stem}.ico"));
     let app_png = icons_dir.join("app.png");
     let app_ico = icons_dir.join("app.ico");
 
@@ -233,7 +251,7 @@ pub fn ensure_ico_for_shortcut(
         }
     }
 
-    let (_, builtin_ico) = resolve_builtin_icon_paths(icons_dir, canonical);
+    let (_, builtin_ico) = resolve_builtin_icon_paths(icons_dir, &canonical);
     builtin_ico
 }
 
@@ -272,7 +290,11 @@ mod tests {
         assert_eq!(normalize_skin_id("MAIL"), "mail");
         assert_eq!(normalize_skin_id("feishu"), "docs");
         assert_eq!(normalize_skin_id("wps"), "writer");
-        assert_eq!(normalize_skin_id("unknown"), "mail");
+        assert_eq!(normalize_skin_id("mono"), "mono-dark");
+        assert_eq!(normalize_skin_id("mono-light"), "mono-light");
+        assert_eq!(normalize_skin_id("slate-night"), "slate-night");
+        assert_eq!(normalize_skin_id(""), "mail");
+        assert_eq!(normalize_skin_id("../evil"), "mail");
     }
 
     #[test]

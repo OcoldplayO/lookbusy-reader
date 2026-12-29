@@ -109,6 +109,35 @@ def _render_writer_icon() -> Image.Image:
     return img
 
 
+def _render_mono_dark_icon() -> Image.Image:
+    """Minimalist matte-black rounded square + crisp soft-white editorial reading lines."""
+    img = _rounded_bg((20, 20, 20, 255))
+    d = ImageDraw.Draw(img)
+    fg = (242, 242, 238, 255)
+    d.rounded_rectangle((32, 32, CANVAS - 32, CANVAS - 32), radius=210, outline=(68, 68, 66, 255), width=22)
+    # Clean editorial title bar + three reading lines
+    d.rounded_rectangle((260, 290, 560, 360), radius=22, fill=fg)
+    for y, x_end in ((470, 764), (586, 764), (702, 620)):
+        d.line((282, y, x_end - 22, y), fill=fg, width=48)
+        d.ellipse((258, y - 24, 306, y + 24), fill=fg)
+        d.ellipse((x_end - 46, y - 24, x_end + 2, y + 24), fill=fg)
+    return img
+
+
+def _render_mono_light_icon() -> Image.Image:
+    """Minimalist off-white rounded square + dark charcoal border and editorial reading lines."""
+    img = _rounded_bg((247, 247, 244, 255))
+    d = ImageDraw.Draw(img)
+    ink = (28, 28, 26, 255)
+    d.rounded_rectangle((32, 32, CANVAS - 32, CANVAS - 32), radius=210, outline=ink, width=42)
+    d.rounded_rectangle((260, 290, 560, 360), radius=22, fill=ink)
+    for y, x_end in ((470, 764), (586, 764), (702, 620)):
+        d.line((282, y, x_end - 22, y), fill=ink, width=48)
+        d.ellipse((258, y - 24, 306, y + 24), fill=ink)
+        d.ellipse((x_end - 46, y - 24, x_end + 2, y + 24), fill=ink)
+    return img
+
+
 def _save_pair(img_hi: Image.Image, stem: str) -> None:
     png_256 = img_hi.resize((256, 256), Image.Resampling.LANCZOS)
     png_path = OUT_DIR / f"{stem}.png"
@@ -125,6 +154,8 @@ def main() -> None:
     _save_pair(_render_mail_icon(), "skin_mail")
     _save_pair(_render_docs_icon(), "skin_docs")
     _save_pair(_render_writer_icon(), "skin_writer")
+    _save_pair(_render_mono_dark_icon(), "skin_mono_dark")
+    _save_pair(_render_mono_light_icon(), "skin_mono_light")
 
 
 if __name__ == "__main__":

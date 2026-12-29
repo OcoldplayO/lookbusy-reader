@@ -69,6 +69,9 @@ fn toggle_main_visibility(app: &AppHandle) {
 }
 
 fn persist_window_geometry(app: &AppHandle, win: &WebviewWindow) {
+    if win.is_fullscreen().unwrap_or(false) {
+        return;
+    }
     let Some(state) = app.try_state::<DesktopState>() else {
         return;
     };
@@ -123,6 +126,24 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_window_fullscreen(app: AppHandle, fullscreen: bool) -> Result<bool, String> {
+    let Some(win) = app.get_webview_window("main") else {
+        return Err("主窗口不存在".to_string());
+    };
+    win.set_fullscreen(fullscreen)
+        .map_err(|e| format!("切换全屏失败: {e}"))?;
+    Ok(win.is_fullscreen().unwrap_or(fullscreen))
+}
+
+#[tauri::command]
+fn is_window_fullscreen(app: AppHandle) -> Result<bool, String> {
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(false);
+    };
+    Ok(win.is_fullscreen().unwrap_or(false))
+}
+
+#[tauri::command]
 fn sync_desktop_appearance(
     app: AppHandle,
     state: State<'_, DesktopState>,
@@ -130,7 +151,7 @@ fn sync_desktop_appearance(
 ) -> Result<(), String> {
     let skin_id = normalize_skin_id(&payload.skin_id);
     let custom_opt = payload.custom_icon_path.as_deref();
-    let icon = load_tauri_icon(&state.icons_dir, skin_id, custom_opt)?;
+    let icon = load_tauri_icon(&state.icons_dir, &skin_id, custom_opt)?;
 
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_title(&payload.title);
@@ -155,7 +176,7 @@ fn sync_desktop_appearance(
         let _ = sync_desktop_shortcut(
             &state.data_dir,
             &state.icons_dir,
-            skin_id,
+            &skin_id,
             custom_opt,
             shortcut_name,
             false,
@@ -174,7 +195,7 @@ fn create_or_update_desktop_shortcut(
     sync_desktop_shortcut(
         &state.data_dir,
         &state.icons_dir,
-        skin_id,
+        &skin_id,
         payload.custom_icon_path.as_deref(),
         &payload.shortcut_name,
         true,
@@ -238,6 +259,22 @@ fn build_tray(app: &AppHandle, icons_dir: &std::path::Path) -> Result<(), String
     let skin_writer =
         MenuItem::with_id(app, "skin_writer", "切换皮肤：文字工作台", true, None::<&str>)
             .map_err(|e| e.to_string())?;
+    let skin_mono_dark = MenuItem::with_id(
+        app,
+        "skin_mono_dark",
+        "切换皮肤：极简黑白风 · 黑底",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let skin_mono_light = MenuItem::with_id(
+        app,
+        "skin_mono_light",
+        "切换皮肤：极简黑白风 · 白底",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep2 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -251,6 +288,8 @@ fn build_tray(app: &AppHandle, icons_dir: &std::path::Path) -> Result<(), String
             &skin_mail,
             &skin_docs,
             &skin_writer,
+            &skin_mono_dark,
+            &skin_mono_light,
             &sep2,
             &quit,
         ],
@@ -278,6 +317,12 @@ fn build_tray(app: &AppHandle, icons_dir: &std::path::Path) -> Result<(), String
             }
             "skin_writer" => {
                 let _ = app.emit("lookbusy://switch-skin", "writer");
+            }
+            "skin_mono_dark" => {
+                let _ = app.emit("lookbusy://switch-skin", "mono-dark");
+            }
+            "skin_mono_light" => {
+                let _ = app.emit("lookbusy://switch-skin", "mono-light");
             }
             "quit" => graceful_exit(app),
             _ => {}
@@ -424,6 +469,8 @@ pub fn run() {
             get_desktop_shortcut_status,
             set_close_behavior,
             execute_close_action,
+            set_window_fullscreen,
+            is_window_fullscreen,
         ]);
 
     let app = builder
