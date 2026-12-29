@@ -208,6 +208,10 @@ def test_resolve_runtime_paths_dev_frozen_and_env(tmp_path: Path) -> None:
     assert dev["runtime_dir"] == cfg.ROOT_DIR
     assert dev["data_dir"] == cfg.ROOT_DIR / "data"
     assert dev["icons_dir"] == cfg.ROOT_DIR / "assets" / "icons"
+    assert dev["plugins_catalog_dir"] == cfg.ROOT_DIR / "plugins"
+    assert dev["skins_catalog_dir"] == cfg.ROOT_DIR / "skins_catalog"
+    assert dev["user_plugins_dir"] == cfg.ROOT_DIR / "data" / "plugins"
+    assert dev["user_skins_dir"] == cfg.ROOT_DIR / "data" / "skins"
 
     meipass = tmp_path / "_internal"
     exe_file = tmp_path / "app" / "LookBusyReader.exe"
@@ -216,6 +220,10 @@ def test_resolve_runtime_paths_dev_frozen_and_env(tmp_path: Path) -> None:
     assert frozen["runtime_dir"] == exe_file.resolve().parent
     assert frozen["frontend_dist_dir"] == meipass.resolve() / "frontend" / "dist"
     assert frozen["icons_dir"] == meipass.resolve() / "assets" / "icons"
+    assert frozen["plugins_catalog_dir"] == meipass.resolve() / "plugins"
+    assert frozen["skins_catalog_dir"] == meipass.resolve() / "skins_catalog"
+    assert frozen["user_plugins_dir"] == exe_file.resolve().parent / "data" / "plugins"
+    assert frozen["user_skins_dir"] == exe_file.resolve().parent / "data" / "skins"
     assert frozen["example_sources_path"] == meipass.resolve() / "config" / "sources.example.json"
     assert frozen["data_dir"] == exe_file.resolve().parent / "data"
 
