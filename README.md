@@ -11,6 +11,7 @@
   - 微信公众号（微信读书 Web 直连按需手动拉取，支持应用内扫码登录）
   - X / Twitter（Guest 模式）、Threads、Reddit
   - **通用单篇链接剪藏**（`POST /api/clip`）：粘贴公开网页/论坛单帖/公众号链接自动提取结构化正文；遇到 Cloudflare 等防爬验证时优雅提示手动粘贴归档
+  - **高效订阅源管理**：支持单条粘贴自动识别平台、多行批量粘贴（1/2/3 列，含去重、可达性校验与逐条回执）、OPML / JSON 导入导出与删除二次确认
 - **纯文优先 + 零落盘按需图片代理**
   - 默认纯文阅读，点击后经本地 `/api/proxy/image` 内存透传显示配图（不落盘缓存）
   - 严格域名白名单 + SSRF 非公网 IP 拦截（兼容 Clash / Windows TUN Fake-IP 映射）
@@ -31,17 +32,22 @@
 
 ```text
 lookbusy-reader/
+├── assets/icons/             # 原创多尺寸几何图标（mail / docs / writer / app）
 ├── backend/                  # FastAPI + SQLite WAL + 多平台抓取 + 安全图片代理
 ├── config/
 │   ├── sources.example.json  # 公开示例订阅源（纳入 Git）
 │   └── sources.local.json    # 个人本地订阅源（Git 忽略）
 ├── data/                     # 运行时 SQLite 数据库与本地登录凭证（Git 忽略）
+├── dist/                     # 桌面版打包产物（便携版目录/ZIP、NSIS 安装程序，Git 忽略）
 ├── frontend/                 # React 18 + TypeScript + Vite 6（含可插拔 skins/）
 ├── preview/                  # 本地原型与早期调研目录（Git 忽略）
+├── scripts/                  # Sidecar 打包与桌面端一键构建脚本
+├── src-tauri/                # Tauri v2 + Rust 桌面客户端壳子与 Win32 托盘/快捷方式模块
 ├── tests/                    # 纯离线 pytest 测试套件
 ├── .github/workflows/ci.yml  # Ubuntu CI（后端测试 + 前端构建 + 脚本校验）
-├── start.ps1                 # Windows 一键启动脚本
-└── start.sh                  # macOS / Linux 一键启动脚本
+├── AGENTS.md                 # 面向 AI / 开发者的项目工程规范与构建红线
+├── start.ps1                 # Windows 统一启动与打包入口（桌面端 / 开发 / Web / 构建）
+└── start.sh                  # macOS / Linux 一键启动脚本（Web 模式）
 ```
 
 ---
@@ -62,11 +68,14 @@ cd frontend && npm ci && cd ..
 
 ### 启动服务
 
-- **Windows（PowerShell）**：
+- **Windows（PowerShell，统一入口 `.\start.ps1`）**：
 
   ```powershell
-  .\start.ps1
-  # 可选参数：-Port 8765  -NoBrowser  -Rebuild
+  .\start.ps1               # 默认启动已打包桌面端（共享 data/；未构建时自动回退 dev）
+  .\start.ps1 web           # 启动本地 Web 服务（可选：-Port 8765  -NoBrowser  -Rebuild）
+  .\start.ps1 dev           # 启动 Tauri v2 桌面端开发调试模式
+  .\start.ps1 build         # 构建便携版目录/ZIP + NSIS 安装程序（输出至 dist/）
+  .\start.ps1 help          # 查看完整参数说明
   ```
 
 - **macOS / Linux**：
@@ -76,7 +85,36 @@ cd frontend && npm ci && cd ..
   # 可选参数：--port 8765  --no-browser  --rebuild
   ```
 
-启动后访问 `http://127.0.0.1:8765`。脚本会自动检查是否需要构建 `frontend/dist`，并在服务就绪后打开浏览器。
+Web 模式启动后访问 `http://127.0.0.1:8765`。脚本会自动检查是否需要构建 `frontend/dist`，并在服务就绪后打开浏览器。
+
+---
+
+## 桌面客户端（Windows）
+
+项目同时支持基于 **Tauri v2 + Rust + PyInstaller `--onedir` Sidecar** 的原生 Windows 桌面客户端（无需安装 Docker，打包产物亦无需预装 Python / Node.js）：
+
+- **前置环境（仅开发调试 / 自行打包需要）**：
+  - Rust `stable-x86_64-pc-windows-msvc`
+  - Visual Studio 2022 Build Tools（勾选「使用 C++ 的桌面开发」工作负载）
+  - Microsoft Edge WebView2 Runtime（Windows 10/11 通常已内置）
+  - Python 打包依赖：`uv sync --extra dev --extra packaging`
+
+- **常用命令**（统一经由 `.\start.ps1` 调用）：
+
+  ```powershell
+  .\start.ps1               # 启动已打包便携版桌面端（注入 LOOKBUSY_DATA_DIR=<repo>\data）
+  .\start.ps1 dev           # 开发调试（Tauri dev，自动加载用户级 Rust 环境变量）
+  .\start.ps1 build         # 发布打包（生成便携版目录/ZIP 与简体中文 NSIS 安装程序至 dist/）
+  ```
+
+  > 修改前后端代码后，需重新运行 `.\start.ps1 build` 才会更新 `dist/` 下的桌面端发布产物。
+
+- **数据目录规则**（优先级从高到低）：
+  1. 环境变量 `LOOKBUSY_DATA_DIR`（显式指定目录）
+  2. 便携模式：检测到 `lookbusy-reader.exe` 同级存在 `portable.flag` 时，使用 `<exe_dir>/data`
+  3. 安装模式（NSIS）：使用 `%LOCALAPPDATA%\LookBusyReader\data`（卸载/升级不丢失阅读数据）
+
+- **桌面端特性**：`Alt+Q` 全局快速显示/隐藏、`Esc` 窗口内老板键、系统托盘（皮肤快切 / 显示隐藏 / 彻底退出）、关闭按钮（`×`）确认弹窗（可记住选择）、动态窗口/任务栏/托盘图标与桌面快捷方式同步（不修改 `.exe` 资源）。
 
 ---
 
