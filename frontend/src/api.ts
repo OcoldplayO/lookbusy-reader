@@ -1,4 +1,12 @@
 import type {
+  CustomSkinImportPayload,
+  CustomSkinListResponse,
+  CustomSkinRecord,
+  PluginImportPayload,
+  PluginListResponse,
+  PluginRecord,
+} from './plugins/types';
+import type {
   Article,
   BlogFulltextMode,
   BootstrapData,
@@ -180,6 +188,8 @@ export const api = {
       sync_max_age_days: string | number;
       sync_blog_fulltext_mode: BlogFulltextMode;
       auto_sync_interval_min: string | number;
+      reader_font_size: string | number;
+      reader_font_family: 'sans' | 'serif';
       skin_overrides: string | Record<string, SkinOverride>;
       sync_desktop_shortcut: string | boolean;
       desktop_shortcut_name: string;
@@ -190,4 +200,51 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+
+  listPlugins: () => request<PluginListResponse>('/api/plugins'),
+
+  installPlugin: (pluginId: string) =>
+    request<PluginRecord>(`/api/plugins/install/${encodeURIComponent(pluginId)}`, {
+      method: 'POST',
+    }),
+
+  importPlugin: (payload: PluginImportPayload) =>
+    request<PluginRecord>('/api/plugins/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  patchPlugin: (
+    pluginId: string,
+    body: { enabled?: boolean; config?: Record<string, unknown> },
+  ) =>
+    request<PluginRecord>(`/api/plugins/${encodeURIComponent(pluginId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  uninstallPlugin: (pluginId: string) =>
+    request<{ ok: boolean; uninstalled_id: string }>(
+      `/api/plugins/${encodeURIComponent(pluginId)}`,
+      { method: 'DELETE' },
+    ),
+
+  listCustomSkins: () => request<CustomSkinListResponse>('/api/skins/custom'),
+
+  installCustomSkin: (skinId: string) =>
+    request<CustomSkinRecord>(`/api/skins/custom/install/${encodeURIComponent(skinId)}`, {
+      method: 'POST',
+    }),
+
+  importCustomSkin: (payload: CustomSkinImportPayload) =>
+    request<CustomSkinRecord>('/api/skins/custom/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  uninstallCustomSkin: (skinId: string) =>
+    request<{ ok: boolean; uninstalled_id: string; reset_active_skin?: string }>(
+      `/api/skins/custom/${encodeURIComponent(skinId)}`,
+      { method: 'DELETE' },
+    ),
 };

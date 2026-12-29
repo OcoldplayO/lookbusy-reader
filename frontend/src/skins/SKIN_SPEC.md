@@ -21,26 +21,35 @@ import.meta.glob('./[a-z]*/index.tsx', { eager: true })
 
 ---
 
-## 2. 必选接口契约（`src/skins/types.ts`）
+## 2. 必选接口契约（`src/skins/types.ts` — SkinDefinition v2）
 
 ### 2.1 `SkinDefinition` 必须字段
 
 | 字段 | 类型 / 职责 |
 | :--- | :--- |
-| `meta` | `{ id, name, shortLabel, description, order? }`。`id` 必须全局唯一且与目录名一致。 |
-| `getDocumentTitle(unreadCount, bossKey)` | 动态返回浏览器标签页标题（如 `收件箱 (3) - 邮件工作台`、`文档工作台 - 文字`），老板键激活时须返回完全伪装的办公标题。 |
+| `meta` | `{ id, name, shortLabel, description, order?, colorScheme: 'light' \| 'dark', badge: { bg, fg?, label, border? }, source?, baseLayout? }`。`id` 必须全局唯一且与目录名一致。 |
+| `getDocumentTitle(unreadCount, bossKey)` | 动态返回浏览器标签页标题，老板键激活时须返回完全伪装的办公标题。 |
 | `getFaviconSvg()` | 返回纯内联 SVG 字符串（**零外链**），核心会自动转为 Data URI 替换标签页图标。 |
 | `Component` | 主阅读器组件，类型为 `React.FC<SkinProps>`。 |
-| `BossKeyComponent` | 按 `ESC` 时 0ms 瞬切的伪装空状态/可编辑文档组件，类型为 `React.FC<BossKeyProps>`（须提供点击或按 `ESC` 调用 `onDismiss` 返回）。 |
+| `BossKeyComponent` | 按 `ESC` 时 0ms 瞬切的伪装空状态/可编辑文档组件，类型为 `React.FC<BossKeyProps>`。 |
 
-### 2.2 `SkinProps` 必须接入的核心回调
+### 2.2 `SkinProps` 必须接入的核心能力
 
-为了保证皮肤之间功能 100% 一致，所有皮肤都应接入以下回调：
+为了保证所有内置皮肤、极简黑白风双皮肤与 S1 运行时自定义皮肤包功能 100% 一致，所有皮肤都应接入：
 
-- **视图与导航**：`onSelectArticle`、`onVisibleArticlesChange`、`onMobileReadingChange`、`onSearchChange`
+- **视图与导航**：`onSelectArticle`、`onVisibleArticlesChange`、`onMobileReadingChange`、`onSearchChange`、`onReaderScrollProgress`
 - **文章交互**：`onToggleStar`、`onToggleRead`、`onCopyText`、`onMarkAllRead`
-- **同步与管理**：`onSyncNonWechat`、`onOpenWeChatModal`、`onOpenManageModal('sources' | 'clip')`
-- **伪装与切换**：`onToggleAlias`、`onSwitchSkin(skinId)`、`onToggleBossKey`（建议直接复用公共下拉组件 `src/components/SkinSwitcher.tsx`，避免 3+ 套皮肤时反复循环点击）
+- **同步与管理**：`onSyncNonWechat`、`onOpenWeChatModal`、`onOpenManageModal('sources' | 'sync' | 'clip' | 'plugins' | 'appearance')`
+- **插件统一插槽（P1）**：必须在工具栏挂载 `<PluginToolbarSlot />`，禁止硬编码任何特定插件 ID
+- **双层沉浸（1A）**：接入 `zenMode`、`isFullscreen`、`onToggleZen`（`z`）、`onToggleFullscreen`（`f` / `F11`）
+- **伪装与切换**：`onToggleAlias`、`onSwitchSkin(skinId)`、`onToggleBossKey`（复用 `SkinSwitcher.tsx`，由 `meta.badge` 自描述徽章，零硬编码）
+
+### 2.3 免编译自定义皮肤包（S1）
+
+除源码级结构皮肤外，用户还可将主题包放入 `<data_dir>/skins/<skin-id>/`（或在「外观与伪装」中导入 `.zip`/`.json`）：
+- `manifest.json`：声明 `id`、`name`、`shortLabel`、`colorScheme`、`baseLayout`（如 `mono`/`mail`/`docs`/`writer`）、`badge`、`cssVars`
+- `theme.css`（可选）：运行时动态注入的 CSS 覆盖层
+- `icon.png`（可选）：皮肤专属图标
 
 ---
 

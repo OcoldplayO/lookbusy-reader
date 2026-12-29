@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArticleBody } from '../../components/ArticleBody';
 import { SkinSwitcher } from '../../components/SkinSwitcher';
+import { PluginToolbarSlot } from '../../plugins/PluginToolbarSlot';
 import {
   IconBook,
   IconChevronLeft,
@@ -79,7 +80,13 @@ const DocsSkin: React.FC<SkinProps> = ({
   syncProgressText,
   availableSkins,
   activeSkinId,
+  activeSkinMeta,
   mobileReading,
+  zenMode,
+  isFullscreen,
+  modalOpen,
+  bossKey,
+  scrollPercent,
   onMobileReadingChange,
   onSelectArticle,
   onToggleStar,
@@ -92,6 +99,9 @@ const DocsSkin: React.FC<SkinProps> = ({
   onToggleAlias,
   onSwitchSkin,
   onToggleBossKey,
+  onToggleZen,
+  onToggleFullscreen,
+  onReaderScrollProgress,
   onVisibleArticlesChange,
 }) => {
   const [nav, setNav] = useState<'feed' | 'kb' | 'starred'>('feed');
@@ -138,10 +148,21 @@ const DocsSkin: React.FC<SkinProps> = ({
   const curSrc = cur ? sourceMap[cur.source_id] : undefined;
   const curLabel = cur ? (curSrc ? displaySourceName(curSrc, aliasMode) : cur.author || '未知来源') : '';
   const estMin = cur ? Math.max(1, Math.round((cur.word_count || 0) / 380)) : 1;
+  const appState = useMemo(
+    () => ({
+      selectedArticle: cur,
+      scrollPercent,
+      colorScheme: activeSkinMeta.colorScheme,
+      activeSkinId,
+      modalOpen,
+      bossKey,
+    }),
+    [cur, scrollPercent, activeSkinMeta.colorScheme, activeSkinId, modalOpen, bossKey],
+  );
 
   return (
     <section
-      className={`skin-docs ${mobileReading ? 'mobile-reading' : ''}`}
+      className={`skin-docs ${mobileReading ? 'mobile-reading' : ''} ${zenMode ? 'wf-zen-mode' : ''}`}
       aria-label="云端文档视图"
     >
       <aside className="fs-rail" aria-label="主导航">
@@ -225,9 +246,10 @@ const DocsSkin: React.FC<SkinProps> = ({
           availableSkins={availableSkins}
           activeSkinId={activeSkinId}
           onSwitchSkin={onSwitchSkin}
+          onManageSkins={() => onOpenManageModal('appearance')}
           placement="right-bottom"
           triggerClassName="fs-rail-btn"
-          triggerTitle="切换伪装皮肤"
+          triggerTitle="切换皮肤"
         >
           <IconLayout />
         </SkinSwitcher>
@@ -372,47 +394,85 @@ const DocsSkin: React.FC<SkinProps> = ({
               </>
             )}
           </div>
-          {cur && (
-            <div className="fs-reader-actions">
-              <button
-                type="button"
-                className={`icon-act ${cur.is_starred ? 'starred' : ''}`}
-                title="收藏（S）"
-                onClick={() => onToggleStar(cur)}
-              >
-                <IconStar size="sm" />
-              </button>
-              <button
-                type="button"
-                className="icon-act"
-                title="切换已读/未读（M）"
-                onClick={() => onToggleRead(cur)}
-              >
-                <span>{cur.is_read ? '标未读' : '标已读'}</span>
-              </button>
-              <button
-                type="button"
-                className="icon-act"
-                title="复制纯文本"
-                onClick={() => onCopyText(cur)}
-              >
-                <IconCopy size="sm" />
-              </button>
-              {cur.url && cur.url.startsWith('http') && (
-                <a
-                  className="icon-act"
-                  href={cur.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
+          <div className="fs-reader-actions">
+            <PluginToolbarSlot
+              className="plugin-slot"
+              buttonClassName="icon-act"
+              appState={appState}
+            />
+            <button
+              type="button"
+              className="icon-act"
+              title="扩展插件管理"
+              onClick={() => onOpenManageModal('plugins')}
+            >
+              <span>扩展</span>
+            </button>
+            <button
+              type="button"
+              className={`icon-act ${zenMode ? 'active' : ''}`}
+              title="窗内专注阅读 ( z )"
+              onClick={onToggleZen}
+            >
+              <span>专注</span>
+            </button>
+            <button
+              type="button"
+              className="icon-act"
+              title="真全屏沉浸 ( f / F11 )"
+              onClick={onToggleFullscreen}
+            >
+              <span>{isFullscreen ? '退全屏' : '全屏'}</span>
+            </button>
+            {cur && (
+              <>
+                <button
+                  type="button"
+                  className={`icon-act ${cur.is_starred ? 'starred' : ''}`}
+                  title="收藏（S）"
+                  onClick={() => onToggleStar(cur)}
                 >
-                  原文 ↗
-                </a>
-              )}
-            </div>
-          )}
+                  <IconStar size="sm" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-act"
+                  title="切换已读/未读（M）"
+                  onClick={() => onToggleRead(cur)}
+                >
+                  <span>{cur.is_read ? '标未读' : '标已读'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-act"
+                  title="复制纯文本"
+                  onClick={() => onCopyText(cur)}
+                >
+                  <IconCopy size="sm" />
+                </button>
+                {cur.url && cur.url.startsWith('http') && (
+                  <a
+                    className="icon-act"
+                    href={cur.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    原文 ↗
+                  </a>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
-        <div className="fs-doc-scroll scroll-y">
+        <div
+          className="fs-doc-scroll scroll-y"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const max = el.scrollHeight - el.clientHeight;
+            onReaderScrollProgress(max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 100);
+          }}
+        >
           {!cur ? (
             <div className="empty-state">从左侧选择一篇文档开始阅读</div>
           ) : (
@@ -446,6 +506,9 @@ const docsSkin: SkinDefinition = {
     shortLabel: '云文档',
     description: '极简窄侧栏 + 居中云文档白纸沉浸阅读',
     order: 2,
+    colorScheme: 'light',
+    source: 'builtin',
+    badge: { bg: '#3370ff', fg: '#ffffff', label: '云' },
   },
   getDocumentTitle: (_unread, bossKey) => (bossKey ? '项目周会纪要 - 云端文档' : '云端文档 - 团队空间'),
   getFaviconSvg: () =>

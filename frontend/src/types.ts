@@ -79,6 +79,8 @@ export interface Settings {
   sync_max_age_days?: string;
   sync_blog_fulltext_mode?: BlogFulltextMode | string;
   auto_sync_interval_min?: string;
+  reader_font_size?: string;
+  reader_font_family?: 'sans' | 'serif' | string;
   skin_overrides?: string;
   sync_desktop_shortcut?: string;
   desktop_shortcut_name?: string;

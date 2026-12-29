@@ -1,14 +1,19 @@
 import { useEffect } from 'react';
+import type { RegisteredShortcut } from '../plugins/types';
 
 interface UseKeyboardNavOptions {
   bossKey: boolean;
   modalOpen: boolean;
+  pluginShortcuts?: RegisteredShortcut[];
   onEscape: () => void;
   onSearch: () => void;
   onStep: (dir: 1 | -1) => void;
   onToggleStar: () => void;
   onToggleRead: () => void;
   onOpenOrigin: () => void;
+  onToggleZen: () => void;
+  onToggleFullscreen: () => void;
+  onToggleSidebar: () => void;
 }
 
 export function useKeyboardNav(opts: UseKeyboardNavOptions) {
@@ -21,6 +26,12 @@ export function useKeyboardNav(opts: UseKeyboardNavOptions) {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
+
+      if (e.key === 'F11') {
+        e.preventDefault();
+        opts.onToggleFullscreen();
+        return;
+      }
 
       if (e.key === 'Escape') {
         opts.onEscape();
@@ -43,6 +54,24 @@ export function useKeyboardNav(opts: UseKeyboardNavOptions) {
         opts.onToggleRead();
       } else if (e.key === 'o') {
         opts.onOpenOrigin();
+      } else if (e.key === 'z') {
+        opts.onToggleZen();
+      } else if (e.key === 'f') {
+        opts.onToggleFullscreen();
+      } else if (e.key === '[') {
+        opts.onToggleSidebar();
+      } else if (opts.pluginShortcuts && opts.pluginShortcuts.length > 0) {
+        const lower = e.key.toLowerCase();
+        const match = opts.pluginShortcuts.find(
+          (ps) => ps.shortcut.key.toLowerCase() === lower,
+        );
+        if (match) {
+          try {
+            match.shortcut.onTrigger();
+          } catch {
+            // ignore plugin shortcut failure
+          }
+        }
       }
     };
     window.addEventListener('keydown', handler);

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArticleBody } from '../../components/ArticleBody';
 import { SkinSwitcher } from '../../components/SkinSwitcher';
+import { PluginToolbarSlot } from '../../plugins/PluginToolbarSlot';
 import {
   IconArchive,
   IconCheck,
@@ -85,7 +86,13 @@ const MailSkin: React.FC<SkinProps> = ({
   wxSyncText,
   availableSkins,
   activeSkinId,
+  activeSkinMeta,
   mobileReading,
+  zenMode,
+  isFullscreen,
+  modalOpen,
+  bossKey,
+  scrollPercent,
   onMobileReadingChange,
   onSelectArticle,
   onToggleStar,
@@ -99,6 +106,9 @@ const MailSkin: React.FC<SkinProps> = ({
   onToggleAlias,
   onSwitchSkin,
   onToggleBossKey,
+  onToggleZen,
+  onToggleFullscreen,
+  onReaderScrollProgress,
   onVisibleArticlesChange,
 }) => {
   const [scope, setScope] = useState<string>('inbox');
@@ -170,10 +180,21 @@ const MailSkin: React.FC<SkinProps> = ({
   const cur = selectedArticle || filtered[0] || null;
   const curSrc = cur ? sourceMap[cur.source_id] : undefined;
   const curLabel = cur ? (curSrc ? displaySourceName(curSrc, aliasMode) : cur.author || '未知来源') : '';
+  const appState = useMemo(
+    () => ({
+      selectedArticle: cur,
+      scrollPercent,
+      colorScheme: activeSkinMeta.colorScheme,
+      activeSkinId,
+      modalOpen,
+      bossKey,
+    }),
+    [cur, scrollPercent, activeSkinMeta.colorScheme, activeSkinId, modalOpen, bossKey],
+  );
 
   return (
     <section
-      className={`skin-mail ${mobileReading ? 'mobile-reading' : ''}`}
+      className={`skin-mail ${mobileReading ? 'mobile-reading' : ''} ${zenMode ? 'wf-zen-mode' : ''}`}
       aria-label="经典蓝邮件视图"
     >
       <header className="ol-topbar">
@@ -252,13 +273,22 @@ const MailSkin: React.FC<SkinProps> = ({
             <IconSettings size="sm" />
             <span className="lbl">源管理</span>
           </button>
+          <button
+            type="button"
+            className="ol-top-btn"
+            title="扩展插件管理"
+            onClick={() => onOpenManageModal('plugins')}
+          >
+            <span className="lbl">扩展</span>
+          </button>
           <SkinSwitcher
             availableSkins={availableSkins}
             activeSkinId={activeSkinId}
             onSwitchSkin={onSwitchSkin}
+            onManageSkins={() => onOpenManageModal('appearance')}
             placement="bottom-right"
             triggerClassName="ol-top-btn"
-            triggerTitle="切换伪装皮肤"
+            triggerTitle="切换皮肤"
           >
             <IconLayout size="sm" />
             <span className="lbl">皮肤</span>
@@ -306,7 +336,30 @@ const MailSkin: React.FC<SkinProps> = ({
           仅看未读
         </button>
         <div className="ol-cmd-meta">
-          博客/X {rssSyncText} · 公众号 {wxSyncText}（按需拉取）
+          <PluginToolbarSlot
+            className="plugin-slot ol-plugin-slot"
+            buttonClassName="ol-cmd-btn"
+            appState={appState}
+          />
+          <button
+            type="button"
+            className={`ol-cmd-btn ${zenMode ? 'toggled' : ''}`}
+            title="窗内专注阅读 ( z )"
+            onClick={onToggleZen}
+          >
+            专注
+          </button>
+          <button
+            type="button"
+            className="ol-cmd-btn"
+            title="真全屏沉浸 ( f / F11 )"
+            onClick={onToggleFullscreen}
+          >
+            {isFullscreen ? '退全屏' : '全屏'}
+          </button>
+          <span className="ol-sync-hint">
+            博客/X {rssSyncText} · 公众号 {wxSyncText}（按需拉取）
+          </span>
         </div>
       </div>
 
@@ -476,7 +529,14 @@ const MailSkin: React.FC<SkinProps> = ({
             <IconChevronLeft size="sm" />
             返回列表
           </button>
-          <div className="ol-reader-scroll scroll-y">
+          <div
+            className="ol-reader-scroll scroll-y"
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const max = el.scrollHeight - el.clientHeight;
+              onReaderScrollProgress(max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 100);
+            }}
+          >
             {!cur ? (
               <div className="empty-state">选择左侧条目开始阅读</div>
             ) : (
@@ -553,6 +613,9 @@ const mailSkin: SkinDefinition = {
     shortLabel: '邮件',
     description: '经典蓝顶栏 + 邮件三栏阅读体验',
     order: 1,
+    colorScheme: 'light',
+    source: 'builtin',
+    badge: { bg: '#0f6cbd', fg: '#ffffff', label: '邮' },
   },
   getDocumentTitle: (unread, bossKey) =>
     bossKey ? '收件箱 - 邮件工作台' : unread > 0 ? `收件箱 (${unread}) - 邮件工作台` : '收件箱 - 邮件工作台',

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiUrl } from '../api';
+import { usePlugins } from '../plugins/PluginContext';
+import type { TextToken } from '../plugins/types';
 import type { Article } from '../types';
 import { IconImage } from './Icons';
 
@@ -35,11 +37,40 @@ const ProxiedImage: React.FC<{ src: string; index: number }> = ({ src, index }) 
 
 export const ArticleBody: React.FC<ArticleBodyProps> = ({ article }) => {
   const [imagesExpanded, setImagesExpanded] = useState(false);
+  const { textTransforms } = usePlugins();
 
   // Reset image expansion when switching articles so pure-text zero-image default is preserved
   useEffect(() => {
     setImagesExpanded(false);
   }, [article.id]);
+
+  const renderProseText = (text: string): React.ReactNode => {
+    if (!textTransforms.length) return text;
+    let tokens: TextToken[] | null = null;
+    for (const tf of textTransforms) {
+      try {
+        const res = tf.fn(text, tf.config);
+        if (res && res.length > 0) {
+          tokens = res;
+          break;
+        }
+      } catch {
+        // Ignore plugin transform failure and preserve plain text
+      }
+    }
+    if (!tokens) return text;
+    return tokens.map((tk, i) =>
+      tk.bold ? (
+        <strong key={i} className={tk.className || 'fr-anchor'}>
+          {tk.text}
+        </strong>
+      ) : (
+        <span key={i} className={tk.className || 'fr-rest'}>
+          {tk.text}
+        </span>
+      ),
+    );
+  };
 
   const blocks =
     article.content_blocks && article.content_blocks.length > 0
@@ -60,7 +91,7 @@ export const ArticleBody: React.FC<ArticleBodyProps> = ({ article }) => {
     <div className="article-body">
       {blocks.map((b, idx) => {
         if (b.t === 'h3') return <h3 key={idx}>{b.v}</h3>;
-        if (b.t === 'q') return <blockquote key={idx}>{b.v}</blockquote>;
+        if (b.t === 'q') return <blockquote key={idx}>{renderProseText(b.v)}</blockquote>;
         if (b.t === 'code') {
           return (
             <pre key={idx}>
@@ -68,7 +99,7 @@ export const ArticleBody: React.FC<ArticleBodyProps> = ({ article }) => {
             </pre>
           );
         }
-        return <p key={idx}>{b.v}</p>;
+        return <p key={idx}>{renderProseText(b.v)}</p>;
       })}
 
       {blocks.length === 0 && !hasImages && (

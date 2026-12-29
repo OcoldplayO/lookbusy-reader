@@ -45,6 +45,9 @@ const templateSkin: SkinDefinition = {
     shortLabel: '模板',
     description: '复制本目录并重命名（去掉下划线前缀）即可新增自定义皮肤',
     order: 99,
+    colorScheme: 'light',
+    source: 'builtin',
+    badge: { bg: '#3370ff', fg: '#ffffff', label: '模' },
   },
   getDocumentTitle: (unread, bossKey) =>
     bossKey ? '文档' : unread > 0 ? `工作台 (${unread})` : '工作台',

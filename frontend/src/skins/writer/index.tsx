@@ -17,6 +17,7 @@ import {
   IconStar,
 } from '../../components/Icons';
 import { SkinSwitcher } from '../../components/SkinSwitcher';
+import { PluginToolbarSlot } from '../../plugins/PluginToolbarSlot';
 import {
   displaySourceName,
   folderLabel,
@@ -107,7 +108,13 @@ const WriterSkin: React.FC<SkinProps> = ({
   wxSyncText,
   availableSkins,
   activeSkinId,
+  activeSkinMeta,
   mobileReading,
+  zenMode,
+  isFullscreen,
+  modalOpen,
+  bossKey,
+  scrollPercent,
   onMobileReadingChange,
   onSelectArticle,
   onToggleStar,
@@ -121,6 +128,9 @@ const WriterSkin: React.FC<SkinProps> = ({
   onToggleAlias,
   onSwitchSkin,
   onToggleBossKey,
+  onToggleZen,
+  onToggleFullscreen,
+  onReaderScrollProgress,
   onVisibleArticlesChange,
 }) => {
   const [catFilter, setCatFilter] = useState<CatFilter>('all');
@@ -192,11 +202,22 @@ const WriterSkin: React.FC<SkinProps> = ({
     ? `${curLabel || '项目汇总'}.docx`
     : `${cur?.title || '未命名文档'}.docx`;
 
-  const activeSkinMeta = availableSkins.find((s) => s.id === activeSkinId);
+  const activeSkinMetaBtn = availableSkins.find((s) => s.id === activeSkinId);
+  const appState = useMemo(
+    () => ({
+      selectedArticle: cur,
+      scrollPercent,
+      colorScheme: activeSkinMeta.colorScheme,
+      activeSkinId,
+      modalOpen,
+      bossKey,
+    }),
+    [cur, scrollPercent, activeSkinMeta.colorScheme, activeSkinId, modalOpen, bossKey],
+  );
 
   return (
     <section
-      className={`skin-writer ${mobileReading ? 'mobile-reading' : ''}`}
+      className={`skin-writer ${mobileReading ? 'mobile-reading' : ''} ${zenMode ? 'wf-zen-mode' : ''}`}
       aria-label="文字工作台文档视图"
     >
       {/* 1. Classic Desktop Title Bar */}
@@ -249,12 +270,13 @@ const WriterSkin: React.FC<SkinProps> = ({
             availableSkins={availableSkins}
             activeSkinId={activeSkinId}
             onSwitchSkin={onSwitchSkin}
+            onManageSkins={() => onOpenManageModal('appearance')}
             placement="bottom-right"
             triggerClassName="wr-tb-chip"
-            triggerTitle="切换伪装皮肤"
+            triggerTitle="切换皮肤"
           >
             <span className="wr-hide-half">皮肤：</span>
-            <span>{activeSkinMeta?.name || '文字工作台'}</span>
+            <span>{activeSkinMetaBtn?.name || '文字工作台'}</span>
             <IconChevronDown size="sm" />
           </SkinSwitcher>
 
@@ -348,6 +370,35 @@ const WriterSkin: React.FC<SkinProps> = ({
           >
             <IconSettings size="sm" />
             <span>源管理</span>
+          </button>
+          <PluginToolbarSlot
+            className="plugin-slot"
+            buttonClassName="wr-tool-btn"
+            appState={appState}
+          />
+          <button
+            type="button"
+            className="wr-tool-btn wr-hide-half"
+            title="扩展插件管理"
+            onClick={() => onOpenManageModal('plugins')}
+          >
+            <span>扩展</span>
+          </button>
+          <button
+            type="button"
+            className={`wr-tool-btn ${zenMode ? 'active' : ''}`}
+            title="窗内专注阅读 ( z )"
+            onClick={onToggleZen}
+          >
+            <span>专注</span>
+          </button>
+          <button
+            type="button"
+            className="wr-tool-btn wr-hide-mobile"
+            title="真全屏沉浸 ( f / F11 )"
+            onClick={onToggleFullscreen}
+          >
+            <span>{isFullscreen ? '退全屏' : '全屏'}</span>
           </button>
 
           <div className="wr-search-wrap">
@@ -483,7 +534,15 @@ const WriterSkin: React.FC<SkinProps> = ({
             </div>
           </div>
 
-          <div className="wr-paper-scroll scroll-y" ref={paperScrollRef}>
+          <div
+            className="wr-paper-scroll scroll-y"
+            ref={paperScrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const max = el.scrollHeight - el.clientHeight;
+              onReaderScrollProgress(max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 100);
+            }}
+          >
             <article className={`wr-a4-sheet zoom-${zoom} ${wideSheet ? 'wide' : ''}`}>
               <button
                 type="button"
@@ -598,6 +657,9 @@ const writerSkin: SkinDefinition = {
     shortLabel: '文档',
     description: 'A4 文档画布 · 复盘文档老板键',
     order: 3,
+    colorScheme: 'light',
+    source: 'builtin',
+    badge: { bg: '#c84b31', fg: '#ffffff', label: '文' },
   },
   getDocumentTitle: (unread, bossKey) =>
     bossKey

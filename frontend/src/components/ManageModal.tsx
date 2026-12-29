@@ -7,7 +7,9 @@ import {
   syncCloseBehavior,
   type DesktopShortcutStatus,
 } from '../desktop';
-import type { SkinMeta } from '../skins/types';
+import { usePlugins } from '../plugins/PluginContext';
+import type { CustomSkinRecord, PluginRecord } from '../plugins/types';
+import type { ManageTab, SkinMeta } from '../skins/types';
 import type {
   Article,
   BlogFulltextMode,
@@ -22,8 +24,18 @@ import { platformLabel, sourceStrategyText } from '../utils/format';
 import { detectSourceInput } from '../utils/sourceDetect';
 import { IconClose, IconRefresh, IconTrash } from './Icons';
 
-type ManageTab = 'sources' | 'sync' | 'clip' | 'appearance';
 type AddMode = 'single' | 'batch' | 'file';
+
+async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
 
 function parseOverrides(raw?: string): Record<string, SkinOverride> {
   if (!raw) return {};
@@ -43,8 +55,12 @@ interface ManageModalProps {
   settings: Settings;
   activeSkinId: string;
   availableSkins: SkinMeta[];
+  customSkins: CustomSkinRecord[];
+  customSkinCatalog: CustomSkinRecord[];
   syncingNonWechat?: boolean;
   onRefreshSingleSource?: (source: Source) => void;
+  onSwitchSkin: (skinId: string) => void;
+  onCustomSkinsChanged: () => Promise<void>;
   onSettingsUpdated: (settings: Settings) => void;
   onClose: () => void;
   onSourcesChanged: () => Promise<void>;
@@ -59,17 +75,46 @@ export const ManageModal: React.FC<ManageModalProps> = ({
   settings,
   activeSkinId,
   availableSkins,
+  customSkins,
+  customSkinCatalog,
   syncingNonWechat = false,
   onRefreshSingleSource,
+  onSwitchSkin,
+  onCustomSkinsChanged,
   onSettingsUpdated,
   onClose,
   onSourcesChanged,
   onClipCreated,
   onToast,
 }) => {
+  const {
+    installed: installedPlugins,
+    catalog: catalogPlugins,
+    enabledCount: enabledPluginCount,
+    hasSettings: pluginHasSettings,
+    installPlugin,
+    importPlugin,
+    togglePluginEnabled,
+    uninstallPlugin,
+    openPluginPopover,
+  } = usePlugins();
   const [tab, setTab] = useState<ManageTab>(initialTab);
   const [aliasDrafts, setAliasDrafts] = useState<Record<string, string>>({});
   const wasOpenRef = useRef(false);
+
+  // Plugin / Skin import & confirm state
+  const pluginFileInputRef = useRef<HTMLInputElement | null>(null);
+  const skinFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [pluginActionBusy, setPluginActionBusy] = useState(false);
+  const [skinActionBusy, setSkinActionBusy] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    body: React.ReactNode;
+    okLabel: string;
+    danger?: boolean;
+    onOk: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<Source | null>(null);
@@ -183,6 +228,7 @@ export const ManageModal: React.FC<ManageModalProps> = ({
     } else if (!open) {
       wasOpenRef.current = false;
       setDeleteTarget(null);
+      setConfirmState(null);
     }
   }, [
     open,
@@ -210,19 +256,20 @@ export const ManageModal: React.FC<ManageModalProps> = ({
     setAliasDrafts(drafts);
   }, [open, sources]);
 
-  // Capture Escape so it closes only the delete confirmation dialog when open
+  // Capture Escape so it closes only the top confirmation dialog when open
   useEffect(() => {
-    if (!deleteTarget) return;
+    if (!deleteTarget && !confirmState) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (!deleting) setDeleteTarget(null);
+        if (confirmState && !confirmBusy) setConfirmState(null);
+        else if (deleteTarget && !deleting) setDeleteTarget(null);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [deleteTarget, deleting]);
+  }, [deleteTarget, deleting, confirmState, confirmBusy]);
 
   const detectedInfo = useMemo(() => detectSourceInput(quickInput), [quickInput]);
 
@@ -562,6 +609,202 @@ export const ManageModal: React.FC<ManageModalProps> = ({
     }
   };
 
+  const handleInstallPlugin = async (plugin: PluginRecord) => {
+    setErrorMsg('');
+    setPluginActionBusy(true);
+    try {
+      await installPlugin(plugin.id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPluginActionBusy(false);
+    }
+  };
+
+  const handleTogglePlugin = async (plugin: PluginRecord) => {
+    setErrorMsg('');
+    try {
+      await togglePluginEnabled(plugin.id, !plugin.enabled);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAskUninstallPlugin = (plugin: PluginRecord) => {
+    setConfirmState({
+      title: '卸载插件',
+      okLabel: '确认卸载',
+      danger: true,
+      body: (
+        <>
+          <p style={{ margin: '0 0 8px' }}>
+            确定要卸载 <strong>{plugin.name}</strong>（v{plugin.version}）吗？
+          </p>
+          <div className="confirm-note">
+            {plugin.source === 'official'
+              ? '卸载后将从工具栏、快捷键与正文管线中彻底移除，并删除本地插件目录；随时可以从下方离线目录重新安装。'
+              : '卸载后将从本地 data/plugins/ 目录移除并立即清理所有界面挂载点。'}
+          </div>
+        </>
+      ),
+      onOk: async () => {
+        await uninstallPlugin(plugin.id);
+      },
+    });
+  };
+
+  const handlePickPluginFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorMsg('');
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('插件包大小不能超过 5 MB');
+      return;
+    }
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.zip')) {
+        const b64 = await fileToBase64(file);
+        setConfirmState({
+          title: '确认信任本地插件包',
+          okLabel: '信任并安装',
+          body: (
+            <>
+              <p style={{ margin: '0 0 8px' }}>
+                即将导入本地插件压缩包 <strong>{file.name}</strong>（
+                {Math.max(1, Math.round(file.size / 1024))} KB）。
+              </p>
+              <div className="confirm-note">
+                安全提示：本地插件（main.js）会在应用阅读窗口内执行。请仅安装来自可信来源或你自己编写的插件包。
+              </div>
+            </>
+          ),
+          onOk: async () => {
+            await importPlugin({ zip_base64: b64 });
+          },
+        });
+      } else {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        const manifest = (
+          parsed.manifest && typeof parsed.manifest === 'object' ? parsed.manifest : parsed
+        ) as Record<string, unknown>;
+        const mainJs =
+          typeof parsed.main_js === 'string'
+            ? parsed.main_js
+            : typeof manifest.mainJs === 'string'
+              ? manifest.mainJs
+              : '';
+        const stylesCss =
+          typeof parsed.styles_css === 'string'
+            ? parsed.styles_css
+            : typeof manifest.stylesCss === 'string'
+              ? manifest.stylesCss
+              : undefined;
+        const label = String(manifest.name || manifest.id || file.name);
+        if (!manifest.id || !mainJs.trim()) {
+          throw new Error('JSON 插件包需包含 id、name 与 main_js（或上传 .zip 包）');
+        }
+        setConfirmState({
+          title: '确认信任本地插件包',
+          okLabel: '信任并安装',
+          body: (
+            <>
+              <p style={{ margin: '0 0 8px' }}>
+                即将导入本地插件 <strong>{label}</strong>（<code>{String(manifest.id)}</code>）。
+              </p>
+              <div className="confirm-note">
+                安全提示：本地插件（main.js）会在应用阅读窗口内执行。请仅安装来自可信来源或你自己编写的插件包。
+              </div>
+            </>
+          ),
+          onOk: async () => {
+            await importPlugin({ manifest, main_js: mainJs, styles_css: stylesCss });
+          },
+        });
+      }
+    } catch (err) {
+      setErrorMsg(`插件包解析失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleInstallSkinPack = async (skin: CustomSkinRecord) => {
+    setErrorMsg('');
+    setSkinActionBusy(true);
+    try {
+      await api.installCustomSkin(skin.id);
+      await onCustomSkinsChanged();
+      onSwitchSkin(skin.id);
+      onToast(`已安装并启用皮肤包：${skin.name}`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSkinActionBusy(false);
+    }
+  };
+
+  const handleAskUninstallSkinPack = (skin: CustomSkinRecord) => {
+    setConfirmState({
+      title: '卸载皮肤主题包',
+      okLabel: '确认卸载',
+      danger: true,
+      body: (
+        <>
+          <p style={{ margin: '0 0 8px' }}>
+            确定要卸载皮肤包 <strong>{skin.name}</strong>（{skin.id}）吗？
+          </p>
+          <div className="confirm-note">
+            卸载后将从本地 data/skins/ 移除；若当前正在使用该皮肤，将自动切回「极简黑白风 · 黑底」。
+          </div>
+        </>
+      ),
+      onOk: async () => {
+        const res = await api.uninstallCustomSkin(skin.id);
+        await onCustomSkinsChanged();
+        if (res.reset_active_skin || activeSkinId === skin.id) {
+          onSwitchSkin(res.reset_active_skin || 'mono-dark');
+        }
+        onToast(`已卸载皮肤包：${skin.name}`);
+      },
+    });
+  };
+
+  const handlePickSkinFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorMsg('');
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('皮肤包大小不能超过 5 MB');
+      return;
+    }
+    setSkinActionBusy(true);
+    try {
+      const lower = file.name.toLowerCase();
+      let created: CustomSkinRecord;
+      if (lower.endsWith('.zip')) {
+        const b64 = await fileToBase64(file);
+        created = await api.importCustomSkin({ zip_base64: b64 });
+      } else {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        const manifest = (
+          parsed.manifest && typeof parsed.manifest === 'object' ? parsed.manifest : parsed
+        ) as Record<string, unknown>;
+        const css = typeof parsed.css === 'string' ? parsed.css : undefined;
+        created = await api.importCustomSkin({ manifest, css });
+      }
+      await onCustomSkinsChanged();
+      onSwitchSkin(created.id);
+      onToast(`已导入并启用皮肤包：${created.name}`);
+    } catch (err) {
+      setErrorMsg(`皮肤包导入失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSkinActionBusy(false);
+    }
+  };
+
   return (
     <div
       className="modal-mask"
@@ -610,6 +853,16 @@ export const ManageModal: React.FC<ManageModalProps> = ({
             }}
           >
             单篇补录 / 剪藏
+          </button>
+          <button
+            type="button"
+            className={`modal-tab ${tab === 'plugins' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('plugins');
+              setErrorMsg('');
+            }}
+          >
+            扩展插件（{enabledPluginCount}）
           </button>
           <button
             type="button"
@@ -1232,8 +1485,293 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                 {savingClip ? '正在抓取/保存…' : '保存并立即打开阅读'}
               </button>
             </>
+          ) : tab === 'plugins' ? (
+            <>
+              <div className="ext-summary-strip">
+                <div className="ext-summary-box">
+                  <span className="ext-summary-label">已安装</span>
+                  <span className="ext-summary-num">{installedPlugins.length}</span>
+                </div>
+                <div className="ext-summary-box">
+                  <span className="ext-summary-label">已启用</span>
+                  <span className="ext-summary-num">{enabledPluginCount}</span>
+                </div>
+                <div className="ext-summary-box">
+                  <span className="ext-summary-label">目录可用</span>
+                  <span className="ext-summary-num">{catalogPlugins.length}</span>
+                </div>
+              </div>
+
+              <div className="ext-sec">
+                <div className="ext-sec-hdr">
+                  <span className="ext-sec-title">已安装插件</span>
+                  <span className="ext-sec-hint">禁用保留配置，卸载彻底移除</span>
+                </div>
+                <div className="ext-card-list">
+                  {installedPlugins.length === 0 ? (
+                    <div className="ext-empty">
+                      当前未安装任何扩展插件，阅读器处于纯净模式。可从下方目录随时安装。
+                    </div>
+                  ) : (
+                    installedPlugins.map((p) => (
+                      <div className="ext-card" key={p.id}>
+                        <div className="ext-main">
+                          <div className="ext-top">
+                            <span className="ext-name">{p.name}</span>
+                            <span className="ext-ver">v{p.version}</span>
+                            <span className={`ext-pill ${p.source === 'local' ? 'local' : 'ok'}`}>
+                              {p.source === 'local' ? '本地导入' : '官方离线包'}
+                            </span>
+                          </div>
+                          <div className="ext-desc">{p.description}</div>
+                          <div className="ext-meta">
+                            {p.dir_hint}
+                            {p.shortcut ? ` · 快捷键 ${p.shortcut.key}` : ''}
+                          </div>
+                        </div>
+                        <div className="ext-actions">
+                          {p.enabled && pluginHasSettings(p.id) && (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                onClose();
+                                openPluginPopover(p.id);
+                              }}
+                            >
+                              配置
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-danger-subtle"
+                            onClick={() => handleAskUninstallPlugin(p)}
+                          >
+                            卸载
+                          </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={p.enabled}
+                            title={p.enabled ? '禁用插件' : '启用插件'}
+                            className={`lb-switch ${p.enabled ? 'on' : ''}`}
+                            onClick={() => void handleTogglePlugin(p)}
+                          />
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="ext-sec">
+                <div className="ext-sec-hdr">
+                  <span className="ext-sec-title">离线精选插件目录</span>
+                  <span className="ext-sec-hint">随软件离线分发，点击即装</span>
+                </div>
+                <div className="ext-card-list">
+                  {catalogPlugins.length === 0 ? (
+                    <div className="ext-empty">目录中的官方离线插件均已安装</div>
+                  ) : (
+                    catalogPlugins.map((p) => (
+                      <div className="ext-card" key={p.id}>
+                        <div className="ext-main">
+                          <div className="ext-top">
+                            <span className="ext-name">{p.name}</span>
+                            <span className="ext-ver">v{p.version}</span>
+                            <span className="ext-pill">官方离线包</span>
+                          </div>
+                          <div className="ext-desc">{p.description}</div>
+                          <div className="ext-meta">
+                            {p.dir_hint}
+                            {p.shortcut ? ` · 快捷键 ${p.shortcut.key}` : ''}
+                          </div>
+                        </div>
+                        <div className="ext-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={pluginActionBusy}
+                            onClick={() => void handleInstallPlugin(p)}
+                          >
+                            安装
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="ext-import-box">
+                <div className="ext-import-top">
+                  <div>
+                    <div className="ext-sec-title">从本地导入插件包（免编译拓展）</div>
+                    <div className="ext-sec-hint">
+                      支持上传 .zip 插件包或含 main_js 的 JSON 文件，导入前会弹出信任确认
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <input
+                      ref={pluginFileInputRef}
+                      type="file"
+                      accept=".zip,.json,application/json,application/zip"
+                      style={{ display: 'none' }}
+                      onChange={handlePickPluginFile}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => pluginFileInputRef.current?.click()}
+                    >
+                      选择 .zip / .json
+                    </button>
+                  </div>
+                </div>
+                <div className="ext-import-code">
+                  data/plugins/&lt;plugin-id&gt;/  ├── manifest.json   ├── main.js (ESM)   └── styles.css
+                </div>
+              </div>
+            </>
           ) : (
             <>
+              <div className="ext-sec">
+                <div className="ext-sec-hdr">
+                  <span className="ext-sec-title">已安装皮肤（切换后插件插槽自动同步）</span>
+                  <span className="ext-sec-hint">{availableSkins.length} 套</span>
+                </div>
+                <div className="ext-card-list">
+                  {availableSkins.map((skin) => {
+                    const isCur = skin.id === activeSkinId;
+                    const customRec = customSkins.find((c) => c.id === skin.id);
+                    return (
+                      <div
+                        className={`ext-card ${isCur ? 'active-skin' : ''}`}
+                        key={skin.id}
+                      >
+                        <div className="ext-main">
+                          <div className="ext-top">
+                            <span
+                              className="ext-swatch"
+                              style={{
+                                background: skin.badge?.bg || '#475569',
+                                color: skin.badge?.fg || '#ffffff',
+                                border: skin.badge?.border
+                                  ? `1px solid ${skin.badge.border}`
+                                  : undefined,
+                              }}
+                            >
+                              {skin.badge?.label || skin.name.slice(0, 1)}
+                            </span>
+                            <span className="ext-name">{skin.name}</span>
+                            <span
+                              className={`ext-pill ${skin.source === 'custom' ? 'local' : 'ok'}`}
+                            >
+                              {skin.source === 'custom' ? '主题包' : '内置结构皮肤'}
+                            </span>
+                            <span className="ext-pill">
+                              {skin.colorScheme === 'dark' ? '暗色' : '浅色'}
+                            </span>
+                          </div>
+                          <div className="ext-desc">{skin.description}</div>
+                        </div>
+                        <div className="ext-actions">
+                          {customRec && (
+                            <button
+                              type="button"
+                              className="btn btn-danger-subtle"
+                              onClick={() => handleAskUninstallSkinPack(customRec)}
+                            >
+                              卸载
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`btn ${isCur ? '' : 'btn-primary'}`}
+                            disabled={isCur}
+                            onClick={() => onSwitchSkin(skin.id)}
+                          >
+                            {isCur ? '使用中' : '启用'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {customSkinCatalog.length > 0 && (
+                <div className="ext-sec">
+                  <div className="ext-sec-hdr">
+                    <span className="ext-sec-title">可安装的皮肤主题包（离线目录）</span>
+                    <span className="ext-sec-hint">免编译热加载</span>
+                  </div>
+                  <div className="ext-card-list">
+                    {customSkinCatalog.map((skin) => (
+                      <div className="ext-card" key={skin.id}>
+                        <div className="ext-main">
+                          <div className="ext-top">
+                            <span
+                              className="ext-swatch"
+                              style={{
+                                background: skin.badge?.bg || '#475569',
+                                color: skin.badge?.fg || '#ffffff',
+                              }}
+                            >
+                              {skin.badge?.label || skin.name.slice(0, 1)}
+                            </span>
+                            <span className="ext-name">{skin.name}</span>
+                            <span className="ext-pill">
+                              {skin.colorScheme === 'dark' ? '暗色' : '浅色'}
+                            </span>
+                          </div>
+                          <div className="ext-desc">{skin.description}</div>
+                        </div>
+                        <div className="ext-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={skinActionBusy}
+                            onClick={() => void handleInstallSkinPack(skin)}
+                          >
+                            安装
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="ext-import-box" style={{ marginBottom: 18 }}>
+                <div className="ext-import-top">
+                  <div>
+                    <div className="ext-sec-title">导入自定义皮肤包（免编译）</div>
+                    <div className="ext-sec-hint">
+                      支持上传 .zip 或 manifest.json（含 cssVars），即可与内置皮肤共享全部插件
+                    </div>
+                  </div>
+                  <input
+                    ref={skinFileInputRef}
+                    type="file"
+                    accept=".zip,.json,application/json,application/zip"
+                    style={{ display: 'none' }}
+                    onChange={handlePickSkinFile}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={skinActionBusy}
+                    onClick={() => skinFileInputRef.current?.click()}
+                  >
+                    导入皮肤包
+                  </button>
+                </div>
+                <div className="ext-import-code">
+                  data/skins/&lt;skin-id&gt;/  ├── manifest.json   ├── theme.css   └── icon.png (可选)
+                </div>
+              </div>
+
               <div
                 style={{
                   padding: '9px 12px',
@@ -1247,7 +1785,7 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                 }}
               >
                 所有自定义标题与本地图标路径仅保存在 Git 忽略的 <code>data/</code> 目录中。
-                浏览器模式下立即生效于标签页标题与图标；阶段二桌面客户端将自动复用同一份配置同步窗口、任务栏、托盘与桌面快捷方式图标。
+                桌面客户端将自动复用同一份配置同步窗口、任务栏、托盘与桌面快捷方式图标。
               </div>
 
               <div
@@ -1513,6 +2051,65 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                 onClick={() => void confirmDeleteSource()}
               >
                 {deleting ? '删除中…' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmState && (
+        <div
+          className="modal-mask confirm-mask"
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmState.title}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !confirmBusy) setConfirmState(null);
+          }}
+        >
+          <div className="modal-card" style={{ maxWidth: 440 }}>
+            <div className="modal-hdr">
+              <span className="modal-title">{confirmState.title}</span>
+              <button
+                className="modal-close"
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmState(null)}
+                aria-label="取消"
+              >
+                <IconClose />
+              </button>
+            </div>
+            <div className="modal-body" style={{ fontSize: 13, lineHeight: 1.65 }}>
+              {confirmState.body}
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn"
+                disabled={confirmBusy}
+                onClick={() => setConfirmState(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={`btn ${confirmState.danger ? 'btn-danger-subtle' : 'btn-primary'}`}
+                disabled={confirmBusy}
+                onClick={async () => {
+                  setConfirmBusy(true);
+                  try {
+                    await confirmState.onOk();
+                    setConfirmState(null);
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : String(err));
+                    setConfirmState(null);
+                  } finally {
+                    setConfirmBusy(false);
+                  }
+                }}
+              >
+                {confirmBusy ? '处理中…' : confirmState.okLabel}
               </button>
             </div>
           </div>

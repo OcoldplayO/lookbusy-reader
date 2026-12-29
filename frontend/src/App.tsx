@@ -3,17 +3,30 @@ import { api, apiUrl } from './api';
 import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { ManageModal } from './components/ManageModal';
 import { SyncProgressModal } from './components/SyncProgressModal';
+import { TypographyPopover } from './components/TypographyPopover';
 import { WeChatSyncModal } from './components/WeChatSyncModal';
+import { ZenHud } from './components/ZenHud';
 import {
   executeCloseAction,
   isDesktopApp,
+  isWindowFullscreen,
   openExternalUrl,
+  setWindowFullscreen,
   subscribeDesktopEvents,
   syncCloseBehavior,
   syncDesktopAppearance,
 } from './desktop';
 import { useKeyboardNav } from './hooks/useKeyboardNav';
-import { SKINS, getSkin, normalizeSkinId } from './skins';
+import { PluginProvider, usePlugins } from './plugins/PluginContext';
+import { PluginPopover } from './plugins/PluginPopover';
+import type { CustomSkinRecord } from './plugins/types';
+import {
+  SKINS,
+  customSkinToMeta,
+  normalizeSkinId,
+  resolveSkinDefinition,
+} from './skins';
+import type { ManageTab, ReaderTypography } from './skins/types';
 import type {
   Article,
   CloseBehavior,
@@ -35,9 +48,43 @@ function parseSkinOverrides(raw?: string): Record<string, SkinOverride> {
   }
 }
 
+function normalizeFontSize(raw?: string): ReaderTypography['fontSize'] {
+  if (raw === '15.5' || raw === '19') return raw;
+  return '17';
+}
+
+function normalizeFontFamily(raw?: string): ReaderTypography['fontFamily'] {
+  return raw === 'serif' ? 'serif' : 'sans';
+}
+
+interface KeyboardBridgeProps {
+  bossKey: boolean;
+  modalOpen: boolean;
+  onEscape: () => void;
+  onSearch: () => void;
+  onStep: (dir: 1 | -1) => void;
+  onToggleStar: () => void;
+  onToggleRead: () => void;
+  onOpenOrigin: () => void;
+  onToggleZen: () => void;
+  onToggleFullscreen: () => void;
+  onToggleSidebar: () => void;
+}
+
+const KeyboardBridge: React.FC<KeyboardBridgeProps> = (props) => {
+  const { shortcuts } = usePlugins();
+  useKeyboardNav({
+    ...props,
+    pluginShortcuts: shortcuts,
+  });
+  return null;
+};
+
 export const App: React.FC = () => {
   const [articles, setArticles] = useState<Article[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
+  const [customSkins, setCustomSkins] = useState<CustomSkinRecord[]>([]);
+  const [customSkinCatalog, setCustomSkinCatalog] = useState<CustomSkinRecord[]>([]);
   const [settings, setSettings] = useState<Settings>({
     active_skin: normalizeSkinId(localStorage.getItem('wf_skin') || 'mail'),
     alias_mode: localStorage.getItem('wf_alias') || 'false',
@@ -46,6 +93,8 @@ export const App: React.FC = () => {
     sync_max_age_days: '30',
     sync_blog_fulltext_mode: 'smart',
     auto_sync_interval_min: '0',
+    reader_font_size: '17',
+    reader_font_family: 'sans',
     skin_overrides: '{}',
     sync_desktop_shortcut: 'true',
     desktop_shortcut_name: '办公助手',
@@ -56,6 +105,10 @@ export const App: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [bossKey, setBossKey] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [typoOpen, setTypoOpen] = useState(false);
+  const [scrollPercent, setScrollPercent] = useState(0);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [mobileReading, setMobileReading] = useState(false);
   const [syncTask, setSyncTask] = useState<SyncTaskStatus | null>(null);
@@ -63,13 +116,14 @@ export const App: React.FC = () => {
   const [wechatModalOpen, setWechatModalOpen] = useState(false);
   const [manageModal, setManageModal] = useState<{
     open: boolean;
-    tab: 'sources' | 'sync' | 'clip' | 'appearance';
+    tab: ManageTab;
   }>({
     open: false,
     tab: 'sources',
   });
   const [toastMsg, setToastMsg] = useState('');
   const [dataLoaded, setDataLoaded] = useState(false);
+
   const toastTimer = useRef<number | null>(null);
   const visibleIdsRef = useRef<string[]>([]);
   const syncModalOpenRef = useRef(false);
@@ -78,6 +132,8 @@ export const App: React.FC = () => {
   const wasRunningRef = useRef(false);
   const sourcesRef = useRef<Source[]>([]);
   const syncRunningRef = useRef(false);
+  const wasZenBeforeFsRef = useRef(false);
+  const toggleSidebarRef = useRef<(() => void) | null>(null);
 
   const syncingNonWechat = Boolean(syncTask?.running);
 
@@ -99,6 +155,16 @@ export const App: React.FC = () => {
     toastTimer.current = window.setTimeout(() => setToastMsg(''), durationMs);
   }, []);
 
+  const reloadCustomSkins = useCallback(async () => {
+    try {
+      const data = await api.listCustomSkins();
+      setCustomSkins(data.installed || []);
+      setCustomSkinCatalog(data.catalog || []);
+    } catch {
+      // Keep running with built-in skins if endpoint unavailable
+    }
+  }, []);
+
   const loadData = useCallback(async (keepSelected = true) => {
     const [boot, arts] = await Promise.all([api.bootstrap(), api.listArticles({ limit: 400 })]);
     const canonicalSkin = normalizeSkinId(boot.settings.active_skin || 'mail');
@@ -114,7 +180,7 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadData(false)
+    Promise.all([loadData(false), reloadCustomSkins()])
       .then(() => setDataLoaded(true))
       .catch((err) => {
         showToast(`加载数据失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -129,17 +195,148 @@ export const App: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [loadData, showToast]);
+  }, [loadData, reloadCustomSkins, showToast]);
 
   const activeSkin = useMemo(
-    () => getSkin(settings.active_skin || 'mail'),
-    [settings.active_skin],
+    () => resolveSkinDefinition(settings.active_skin || 'mail', customSkins),
+    [settings.active_skin, customSkins],
   );
+
+  const availableSkins = useMemo(
+    () => [
+      ...SKINS.map((s) => s.meta),
+      ...customSkins.filter((c) => c.installed).map(customSkinToMeta),
+    ],
+    [customSkins],
+  );
+
   const skinOverrides = useMemo(
     () => parseSkinOverrides(settings.skin_overrides),
     [settings.skin_overrides],
   );
   const aliasMode = settings.alias_mode === 'true';
+
+  const readerTypography = useMemo<ReaderTypography>(
+    () => ({
+      fontSize: normalizeFontSize(settings.reader_font_size),
+      fontFamily: normalizeFontFamily(settings.reader_font_family),
+    }),
+    [settings.reader_font_size, settings.reader_font_family],
+  );
+
+  // Sync global typography CSS variables
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--reader-size', `${readerTypography.fontSize}px`);
+    root.style.setProperty(
+      '--reader-font',
+      readerTypography.fontFamily === 'serif' ? 'var(--font-serif)' : 'var(--font-sans)',
+    );
+  }, [readerTypography]);
+
+  // Apply colorScheme + activeSkin attributes and runtime custom skin pack CSS
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.colorScheme = activeSkin.meta.colorScheme;
+    root.dataset.activeSkin = activeSkin.meta.id;
+
+    const prevStyle = document.getElementById('lb-custom-skin-vars');
+    const prevLink = document.getElementById('lb-custom-skin-css');
+    if (prevStyle) prevStyle.remove();
+    if (prevLink) prevLink.remove();
+
+    const customRec = customSkins.find(
+      (c) => c.installed && c.id === activeSkin.meta.id,
+    );
+    if (!customRec) return;
+
+    if (customRec.cssVars && Object.keys(customRec.cssVars).length > 0) {
+      const decls = Object.entries(customRec.cssVars)
+        .filter(([k]) => /^--[a-zA-Z0-9_-]+$/.test(k))
+        .map(([k, v]) => `  ${k}: ${v};`)
+        .join('\n');
+      const styleEl = document.createElement('style');
+      styleEl.id = 'lb-custom-skin-vars';
+      styleEl.textContent = `:root, .skin-mono, [data-active-skin="${customRec.id}"] {\n${decls}\n}`;
+      document.head.appendChild(styleEl);
+    }
+
+    if (customRec.hasThemeCss) {
+      const linkEl = document.createElement('link');
+      linkEl.id = 'lb-custom-skin-css';
+      linkEl.rel = 'stylesheet';
+      linkEl.href = apiUrl(
+        `/api/skins/custom/${encodeURIComponent(customRec.id)}/assets/theme.css?v=${Date.now()}`,
+      );
+      document.head.appendChild(linkEl);
+    }
+  }, [activeSkin.meta.id, activeSkin.meta.colorScheme, customSkins]);
+
+  // Keep fullscreen state synced with browser fullscreen events (web mode)
+  useEffect(() => {
+    if (isDesktopApp()) {
+      isWindowFullscreen().then(setIsFullscreen).catch(() => {});
+      return;
+    }
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      setZenMode(active ? true : wasZenBeforeFsRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleZen = useCallback(() => {
+    setTypoOpen(false);
+    setZenMode((prev) => {
+      const next = !prev;
+      showToast(
+        next ? '进入窗内专注模式（鼠标移至顶部唤出控制条，按 z 退出）' : '已退出窗内专注模式',
+        2400,
+      );
+      return next;
+    });
+  }, [showToast]);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    setTypoOpen(false);
+    const targetNext = !isFullscreen;
+    if (targetNext) {
+      wasZenBeforeFsRef.current = zenMode;
+      setZenMode(true);
+    }
+    try {
+      const result = await setWindowFullscreen(targetNext);
+      setIsFullscreen(result);
+      if (!result) {
+        setZenMode(wasZenBeforeFsRef.current);
+      } else if (isDesktopApp()) {
+        showToast('已进入真全屏沉浸模式（按 f 或 F11 退出，Esc 留给老板键）', 2600);
+      }
+    } catch {
+      if (targetNext) {
+        showToast('当前环境限制系统全屏，已自动切换为窗内专注模式', 2600);
+      }
+    }
+  }, [isFullscreen, zenMode, showToast]);
+
+  const handleTypographyChange = useCallback(
+    (next: ReaderTypography) => {
+      setSettings((prev) => ({
+        ...prev,
+        reader_font_size: next.fontSize,
+        reader_font_family: next.fontFamily,
+      }));
+      api
+        .patchSettings({
+          reader_font_size: next.fontSize,
+          reader_font_family: next.fontFamily,
+        })
+        .catch(() => {});
+    },
+    [],
+  );
 
   const sourceMap = useMemo(() => {
     const m: Record<string, Source> = {};
@@ -482,14 +679,14 @@ export const App: React.FC = () => {
 
   const handleSwitchSkin = useCallback(
     (skinId: string) => {
-      const target = getSkin(skinId);
+      const target = resolveSkinDefinition(skinId, customSkins);
       setSettings((prev) => ({ ...prev, active_skin: target.meta.id }));
       localStorage.setItem('wf_skin', target.meta.id);
       setMobileReading(false);
       api.patchSettings({ active_skin: target.meta.id }).catch(() => {});
       showToast(`已切换：${target.meta.name}`);
     },
-    [showToast],
+    [customSkins, showToast],
   );
 
   const handleStep = useCallback(
@@ -549,47 +746,17 @@ export const App: React.FC = () => {
 
   const modalOpen = wechatModalOpen || manageModal.open || closeConfirmOpen || syncModalOpen;
 
-  useKeyboardNav({
-    bossKey,
-    modalOpen,
-    onEscape: () => {
-      if (closeConfirmOpen) {
-        setCloseConfirmOpen(false);
-        return;
-      }
-      if (syncModalOpen) {
-        setSyncModalOpen(false);
-        return;
-      }
-      if (wechatModalOpen) {
-        setWechatModalOpen(false);
-        return;
-      }
-      if (manageModal.open) {
-        setManageModal((prev) => ({ ...prev, open: false }));
-        return;
-      }
-      setBossKey((v) => !v);
-    },
-    onSearch: () => {
-      const el = document.getElementById('wf-search-input') as HTMLInputElement | null;
-      el?.focus();
-    },
-    onStep: handleStep,
-    onToggleStar: () => {
-      if (selectedArticle) handleToggleStar(selectedArticle);
-    },
-    onToggleRead: () => {
-      if (selectedArticle) handleToggleRead(selectedArticle);
-    },
-    onOpenOrigin: () => {
-      if (selectedArticle?.url?.startsWith('http')) {
-        openExternalUrl(selectedArticle.url).catch((err) => {
-          showToast(`打开外链失败: ${err instanceof Error ? err.message : String(err)}`);
-        });
-      }
-    },
-  });
+  const pluginAppState = useMemo(
+    () => ({
+      selectedArticle,
+      scrollPercent,
+      colorScheme: activeSkin.meta.colorScheme,
+      activeSkinId: activeSkin.meta.id,
+      modalOpen,
+      bossKey,
+    }),
+    [selectedArticle, scrollPercent, activeSkin.meta.colorScheme, activeSkin.meta.id, modalOpen, bossKey],
+  );
 
   const SkinComponent = activeSkin.Component;
   const BossKeyComponent = activeSkin.BossKeyComponent;
@@ -606,96 +773,206 @@ export const App: React.FC = () => {
     : undefined;
 
   return (
-    <div className="wf-shell">
-      <SkinComponent
-        articles={articles}
-        sources={sources}
-        sourceMap={sourceMap}
-        selectedArticle={selectedArticle}
-        selectedId={selectedId}
-        search={search}
-        aliasMode={aliasMode}
-        syncingNonWechat={syncingNonWechat}
-        syncProgressText={syncProgressText}
-        rssSyncText={rssSyncText}
-        wxSyncText={wxSyncText}
-        availableSkins={SKINS.map((s) => s.meta)}
-        activeSkinId={activeSkin.meta.id}
-        mobileReading={mobileReading}
-        onMobileReadingChange={setMobileReading}
-        onSelectArticle={handleSelectArticle}
-        onToggleStar={handleToggleStar}
-        onToggleRead={handleToggleRead}
-        onCopyText={handleCopyText}
-        onMarkAllRead={handleMarkAllRead}
-        onSearchChange={setSearch}
-        onSyncNonWechat={handleSyncNonWechat}
-        onOpenWeChatModal={() => setWechatModalOpen(true)}
-        onOpenManageModal={(tab) => setManageModal({ open: true, tab })}
-        onToggleAlias={handleToggleAlias}
-        onSwitchSkin={handleSwitchSkin}
-        onToggleBossKey={() => setBossKey((v) => !v)}
-        onVisibleArticlesChange={handleVisibleChange}
-      />
-
-      {bossKey && <BossKeyComponent onDismiss={() => setBossKey(false)} />}
-
-      <WeChatSyncModal
-        open={wechatModalOpen}
-        wechatCount={wechatCount}
-        lastSyncText={wxSyncText}
-        onClose={() => setWechatModalOpen(false)}
-        onSynced={async () => {
-          await loadData(true);
+    <PluginProvider
+      appState={pluginAppState}
+      onToast={showToast}
+      onOpenPluginsManager={() => {
+        setTypoOpen(false);
+        setManageModal({ open: true, tab: 'plugins' });
+      }}
+    >
+      <KeyboardBridge
+        bossKey={bossKey}
+        modalOpen={modalOpen}
+        onEscape={() => {
+          if (closeConfirmOpen) {
+            setCloseConfirmOpen(false);
+            return;
+          }
+          if (syncModalOpen) {
+            setSyncModalOpen(false);
+            return;
+          }
+          if (wechatModalOpen) {
+            setWechatModalOpen(false);
+            return;
+          }
+          if (manageModal.open) {
+            setManageModal((prev) => ({ ...prev, open: false }));
+            return;
+          }
+          if (typoOpen) {
+            setTypoOpen(false);
+            return;
+          }
+          setBossKey((v) => !v);
         }}
-        onToast={showToast}
-      />
-
-      <SyncProgressModal
-        open={syncModalOpen}
-        task={syncTask}
-        aliasMode={aliasMode}
-        onClose={() => setSyncModalOpen(false)}
-        onCancel={handleCancelSync}
-        onRetryFailed={handleRetryFailedSources}
-      />
-
-      <ManageModal
-        open={manageModal.open}
-        initialTab={manageModal.tab}
-        sources={sources}
-        settings={settings}
-        activeSkinId={activeSkin.meta.id}
-        availableSkins={SKINS.map((s) => s.meta)}
-        syncingNonWechat={syncingNonWechat}
-        onRefreshSingleSource={handleRefreshSingleSource}
-        onSettingsUpdated={(next) => {
-          setSettings({
-            ...next,
-            active_skin: normalizeSkinId(next.active_skin || activeSkin.meta.id),
-          });
+        onSearch={() => {
+          if (zenMode) setZenMode(false);
+          const el = document.getElementById('wf-search-input') as HTMLInputElement | null;
+          el?.focus();
         }}
-        onClose={() => setManageModal((prev) => ({ ...prev, open: false }))}
-        onSourcesChanged={async () => {
-          await loadData(true);
+        onStep={handleStep}
+        onToggleStar={() => {
+          if (selectedArticle) handleToggleStar(selectedArticle);
         }}
-        onClipCreated={(art) => {
-          setArticles((prev) => [art, ...prev.filter((x) => x.id !== art.id)]);
-          setSelectedId(art.id);
+        onToggleRead={() => {
+          if (selectedArticle) handleToggleRead(selectedArticle);
         }}
-        onToast={showToast}
+        onOpenOrigin={() => {
+          if (selectedArticle?.url?.startsWith('http')) {
+            openExternalUrl(selectedArticle.url).catch((err) => {
+              showToast(`打开外链失败: ${err instanceof Error ? err.message : String(err)}`);
+            });
+          }
+        }}
+        onToggleZen={handleToggleZen}
+        onToggleFullscreen={() => {
+          void handleToggleFullscreen();
+        }}
+        onToggleSidebar={() => {
+          toggleSidebarRef.current?.();
+        }}
       />
 
-      <CloseConfirmModal
-        open={closeConfirmOpen}
-        onCancel={() => setCloseConfirmOpen(false)}
-        onConfirm={handleCloseConfirm}
-      />
+      <div className="wf-shell">
+        <SkinComponent
+          articles={articles}
+          sources={sources}
+          sourceMap={sourceMap}
+          selectedArticle={selectedArticle}
+          selectedId={selectedId}
+          search={search}
+          aliasMode={aliasMode}
+          syncingNonWechat={syncingNonWechat}
+          syncProgressText={syncProgressText}
+          rssSyncText={rssSyncText}
+          wxSyncText={wxSyncText}
+          availableSkins={availableSkins}
+          activeSkinId={activeSkin.meta.id}
+          activeSkinMeta={activeSkin.meta}
+          mobileReading={mobileReading}
+          zenMode={zenMode}
+          isFullscreen={isFullscreen}
+          readerTypography={readerTypography}
+          modalOpen={modalOpen}
+          bossKey={bossKey}
+          scrollPercent={scrollPercent}
+          onMobileReadingChange={setMobileReading}
+          onSelectArticle={handleSelectArticle}
+          onToggleStar={handleToggleStar}
+          onToggleRead={handleToggleRead}
+          onCopyText={handleCopyText}
+          onMarkAllRead={handleMarkAllRead}
+          onSearchChange={setSearch}
+          onSyncNonWechat={handleSyncNonWechat}
+          onOpenWeChatModal={() => setWechatModalOpen(true)}
+          onOpenManageModal={(tab) => {
+            setTypoOpen(false);
+            setManageModal({ open: true, tab });
+          }}
+          onToggleAlias={handleToggleAlias}
+          onSwitchSkin={handleSwitchSkin}
+          onToggleBossKey={() => setBossKey((v) => !v)}
+          onToggleZen={handleToggleZen}
+          onToggleFullscreen={() => {
+            void handleToggleFullscreen();
+          }}
+          onOpenTypography={() => setTypoOpen((v) => !v)}
+          onReaderScrollProgress={setScrollPercent}
+          onVisibleArticlesChange={handleVisibleChange}
+          onToggleSidebarRef={toggleSidebarRef}
+        />
 
-      <div className={`toast ${toastMsg ? 'show' : ''}`} role="status" aria-live="polite">
-        {toastMsg}
+        <ZenHud
+          zenMode={zenMode}
+          isFullscreen={isFullscreen}
+          appState={pluginAppState}
+          onOpenTypography={() => setTypoOpen((v) => !v)}
+          onToggleFullscreen={() => {
+            void handleToggleFullscreen();
+          }}
+          onExitZen={() => setZenMode(false)}
+          onBeforeOpenPopover={() => setTypoOpen(false)}
+        />
+
+        <TypographyPopover
+          open={typoOpen}
+          typography={readerTypography}
+          onChange={handleTypographyChange}
+          onClose={() => setTypoOpen(false)}
+        />
+
+        <PluginPopover
+          onOpenPluginsManager={() => {
+            setTypoOpen(false);
+            setManageModal({ open: true, tab: 'plugins' });
+          }}
+        />
+
+        {bossKey && <BossKeyComponent onDismiss={() => setBossKey(false)} />}
+
+        <WeChatSyncModal
+          open={wechatModalOpen}
+          wechatCount={wechatCount}
+          lastSyncText={wxSyncText}
+          onClose={() => setWechatModalOpen(false)}
+          onSynced={async () => {
+            await loadData(true);
+          }}
+          onToast={showToast}
+        />
+
+        <SyncProgressModal
+          open={syncModalOpen}
+          task={syncTask}
+          aliasMode={aliasMode}
+          onClose={() => setSyncModalOpen(false)}
+          onCancel={handleCancelSync}
+          onRetryFailed={handleRetryFailedSources}
+        />
+
+        <ManageModal
+          open={manageModal.open}
+          initialTab={manageModal.tab}
+          sources={sources}
+          settings={settings}
+          activeSkinId={activeSkin.meta.id}
+          availableSkins={availableSkins}
+          customSkins={customSkins}
+          customSkinCatalog={customSkinCatalog}
+          syncingNonWechat={syncingNonWechat}
+          onRefreshSingleSource={handleRefreshSingleSource}
+          onSwitchSkin={handleSwitchSkin}
+          onCustomSkinsChanged={reloadCustomSkins}
+          onSettingsUpdated={(next) => {
+            setSettings({
+              ...next,
+              active_skin: normalizeSkinId(next.active_skin || activeSkin.meta.id),
+            });
+          }}
+          onClose={() => setManageModal((prev) => ({ ...prev, open: false }))}
+          onSourcesChanged={async () => {
+            await loadData(true);
+          }}
+          onClipCreated={(art) => {
+            setArticles((prev) => [art, ...prev.filter((x) => x.id !== art.id)]);
+            setSelectedId(art.id);
+          }}
+          onToast={showToast}
+        />
+
+        <CloseConfirmModal
+          open={closeConfirmOpen}
+          onCancel={() => setCloseConfirmOpen(false)}
+          onConfirm={handleCloseConfirm}
+        />
+
+        <div className={`toast ${toastMsg ? 'show' : ''}`} role="status" aria-live="polite">
+          {toastMsg}
+        </div>
       </div>
-    </div>
+    </PluginProvider>
   );
 };
 
