@@ -1,0 +1,18 @@
+{
+  "id": "reading-ruler",
+  "name": "专注阅读尺",
+  "version": "1.0.0",
+  "description": "跟随鼠标或 ↑/↓ 微调的柔和横向引导带，遮暗上下无关行，适合长文防串行。",
+  "author": "LookBusy Reader",
+  "defaultInstalled": false,
+  "defaultEnabled": true,
+  "shortcut": {
+    "key": "r",
+    "label": "阅读尺开关"
+  },
+  "defaultConfig": {
+    "active": true,
+    "heightPx": 66,
+    "maskOpacity": 42
+  }
+}

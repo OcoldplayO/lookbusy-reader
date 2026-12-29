@@ -1,0 +1,12 @@
+{
+  "id": "word-meter",
+  "name": "字数与进度角标",
+  "version": "1.0.0",
+  "description": "在右下角实时显示当前文章字数与滚动百分比，并在工具栏提供轻量进度指示，卸装零残留。",
+  "author": "LookBusy Reader",
+  "defaultInstalled": false,
+  "defaultEnabled": true,
+  "defaultConfig": {
+    "showToolbarPct": true
+  }
+}

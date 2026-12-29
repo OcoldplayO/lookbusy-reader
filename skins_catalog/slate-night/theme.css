@@ -1,0 +1,4 @@
+/* Optional custom CSS override layer for slate-night skin pack */
+[data-active-skin="slate-night"] .mono-title {
+  letter-spacing: -0.012em;
+}

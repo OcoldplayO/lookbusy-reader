@@ -1,0 +1,36 @@
+.fr-anchor {
+  font-weight: var(--fr-anchor-weight, 600);
+  color: var(--fr-anchor-color, var(--text-anchor, #0f172a));
+  opacity: 1;
+}
+
+.fr-rest {
+  font-weight: 400;
+  opacity: var(--fr-dim-opacity, 0.84);
+  transition: opacity 0.16s ease;
+}
+
+body.fr-no-dim .fr-rest {
+  opacity: 1;
+}
+
+[data-color-scheme="dark"] .fr-anchor {
+  --fr-anchor-color: var(--text-anchor, #f5f5f2);
+}
+
+[data-color-scheme="light"] .fr-anchor {
+  --fr-anchor-color: var(--text-anchor, #111110);
+}
+
+body.fr-spot .article-body:hover p,
+body.fr-spot .article-body:hover blockquote,
+body.fr-spot .article-body:hover pre {
+  opacity: 0.54;
+  transition: opacity 0.16s ease, border-color 0.16s ease;
+}
+
+body.fr-spot .article-body p:hover,
+body.fr-spot .article-body blockquote:hover,
+body.fr-spot .article-body pre:hover {
+  opacity: 1;
+}

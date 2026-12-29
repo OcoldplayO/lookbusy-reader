@@ -1,0 +1,20 @@
+{
+  "id": "adhd-focus-reading",
+  "name": "ADHD 专注阅读引导",
+  "version": "1.0.0",
+  "description": "基于眼跳间隔与中文虚词过滤的柔和视觉锚点，默认整词轻加粗，不破坏语感且可随时卸装。",
+  "author": "LookBusy Reader",
+  "defaultInstalled": true,
+  "defaultEnabled": true,
+  "shortcut": {
+    "key": "b",
+    "label": "专注引导开关"
+  },
+  "defaultConfig": {
+    "active": true,
+    "density": "balanced",
+    "zhStyle": "whole",
+    "dimTail": true,
+    "paragraphSpot": false
+  }
+}

@@ -1,0 +1,36 @@
+.lb-ruler-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  display: none;
+}
+
+.lb-ruler-overlay.active {
+  display: block;
+}
+
+.lb-ruler-shade-top,
+.lb-ruler-shade-bot {
+  position: fixed;
+  left: 0;
+  right: 0;
+  background: rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+}
+
+.lb-ruler-band {
+  position: fixed;
+  left: 0;
+  right: 0;
+  background: var(--ruler-band, rgba(255, 255, 255, 0.045));
+  border-top: 1px solid var(--ruler-line, rgba(255, 255, 255, 0.18));
+  border-bottom: 1px solid var(--ruler-line, rgba(255, 255, 255, 0.18));
+  pointer-events: none;
+}
+
+[data-color-scheme="light"] .lb-ruler-band {
+  background: var(--ruler-band, rgba(255, 255, 255, 0.35));
+  border-top-color: var(--ruler-line, rgba(15, 108, 189, 0.25));
+  border-bottom-color: var(--ruler-line, rgba(15, 108, 189, 0.25));
+}

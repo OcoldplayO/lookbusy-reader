@@ -1,0 +1,4 @@
+/* Optional custom CSS override layer for warm-paper skin pack */
+[data-active-skin="warm-paper"] .mono-title {
+  letter-spacing: -0.01em;
+}
