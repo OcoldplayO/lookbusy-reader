@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../assets/icons/*": "assets/icons/",
+      "binaries/sidecar": "sidecar"
+    }
+  }
+}

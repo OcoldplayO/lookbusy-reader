@@ -22,8 +22,18 @@
       "../assets/icons/app.ico",
       "../assets/icons/app.png"
     ],
-    "resources": [
-      "../assets/icons/*"
-    ]
+    "resources": {
+      "../assets/icons/*": "assets/icons/"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "installerIcon": "../assets/icons/app.ico",
+        "uninstallerIcon": "../assets/icons/app.ico"
+      }
+    }
   }
 }

@@ -22,8 +22,41 @@ struct ReadyPayload {
 #[derive(Debug, Clone)]
 pub struct RuntimePaths {
     pub repo_root: Option<PathBuf>,
+    pub resource_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub icons_dir: PathBuf,
+}
+
+pub fn resolve_release_data_dir(
+    exe_dir: &Path,
+    env_data_dir: Option<&str>,
+    local_app_data: Option<&str>,
+) -> PathBuf {
+    if let Some(trimmed) = env_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(trimmed);
+    }
+    if exe_dir.join("portable.flag").is_file() {
+        return exe_dir.join("data");
+    }
+    if let Some(trimmed) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(trimmed).join("LookBusyReader").join("data");
+    }
+    exe_dir.join("data")
+}
+
+pub fn find_packaged_sidecar_exe(
+    exe_dir: &Path,
+    resource_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut candidates = vec![exe_dir.join("sidecar").join("lookbusy-server.exe")];
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("sidecar").join("lookbusy-server.exe"));
+    }
+    candidates.push(exe_dir.join("lookbusy-server.exe"));
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("lookbusy-server.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 pub fn resolve_runtime_paths(resource_dir: Option<&Path>) -> RuntimePaths {
@@ -42,6 +75,7 @@ pub fn resolve_runtime_paths(resource_dir: Option<&Path>) -> RuntimePaths {
         let icons_dir = repo_root.join("assets").join("icons");
         return RuntimePaths {
             repo_root: Some(repo_root),
+            resource_dir: None,
             data_dir,
             icons_dir,
         };
@@ -51,12 +85,11 @@ pub fn resolve_runtime_paths(resource_dir: Option<&Path>) -> RuntimePaths {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
-    let data_dir = std::env::var("LOOKBUSY_DATA_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| exe_dir.join("data"));
+    let data_dir = resolve_release_data_dir(
+        &exe_dir,
+        std::env::var("LOOKBUSY_DATA_DIR").ok().as_deref(),
+        std::env::var("LOCALAPPDATA").ok().as_deref(),
+    );
 
     let mut icons_dir = exe_dir.join("assets").join("icons");
     if let Some(res) = resource_dir {
@@ -71,6 +104,7 @@ pub fn resolve_runtime_paths(resource_dir: Option<&Path>) -> RuntimePaths {
 
     RuntimePaths {
         repo_root: None,
+        resource_dir: resource_dir.map(Path::to_path_buf),
         data_dir,
         icons_dir,
     }
@@ -292,17 +326,13 @@ fn build_sidecar_command(paths: &RuntimePaths, parent_pid: &str) -> Result<Comma
     if !cfg!(debug_assertions) {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
-                let candidates = [
-                    exe_dir.join("sidecar").join("lookbusy-server.exe"),
-                    exe_dir.join("lookbusy-server.exe"),
-                ];
-                for candidate in candidates {
-                    if candidate.is_file() {
-                        let mut cmd = Command::new(candidate);
-                        cmd.args(args);
-                        cmd.current_dir(exe_dir);
-                        return Ok(cmd);
-                    }
+                if let Some(candidate) =
+                    find_packaged_sidecar_exe(exe_dir, paths.resource_dir.as_deref())
+                {
+                    let mut cmd = Command::new(candidate);
+                    cmd.args(args);
+                    cmd.current_dir(exe_dir);
+                    return Ok(cmd);
                 }
             }
         }
@@ -335,4 +365,104 @@ fn build_sidecar_command(paths: &RuntimePaths, parent_pid: &str) -> Result<Comma
     cmd.arg("-m").arg("backend.server_entry").args(args);
     cmd.current_dir(repo_root);
     Ok(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "lookbusy-sidecar-test-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn test_release_data_dir_env_override() {
+        let exe_dir = make_temp_dir("env");
+        std::fs::write(exe_dir.join("portable.flag"), "portable").expect("write portable.flag");
+        let custom = exe_dir.join("custom-data");
+        let resolved = resolve_release_data_dir(
+            &exe_dir,
+            Some(custom.to_string_lossy().as_ref()),
+            Some(r"C:\Users\demo\AppData\Local"),
+        );
+        assert_eq!(resolved, custom);
+        let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn test_release_data_dir_portable_flag() {
+        let exe_dir = make_temp_dir("portable");
+        std::fs::write(exe_dir.join("portable.flag"), "portable").expect("write portable.flag");
+        let resolved = resolve_release_data_dir(
+            &exe_dir,
+            Some("   "),
+            Some(r"C:\Users\demo\AppData\Local"),
+        );
+        assert_eq!(resolved, exe_dir.join("data"));
+        let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn test_release_data_dir_installed_localappdata() {
+        let exe_dir = make_temp_dir("installed");
+        let local_app = exe_dir.join("LocalAppData");
+        let resolved = resolve_release_data_dir(
+            &exe_dir,
+            None,
+            Some(local_app.to_string_lossy().as_ref()),
+        );
+        assert_eq!(resolved, local_app.join("LookBusyReader").join("data"));
+        let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn test_release_data_dir_fallback_without_localappdata() {
+        let exe_dir = make_temp_dir("fallback");
+        let resolved = resolve_release_data_dir(&exe_dir, None, Some(""));
+        assert_eq!(resolved, exe_dir.join("data"));
+        let _ = std::fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn test_find_packaged_sidecar_exe_priority() {
+        let root = make_temp_dir("priority");
+        let exe_dir = root.join("exe");
+        let res_dir = root.join("res");
+        let exe_sidecar = exe_dir.join("sidecar").join("lookbusy-server.exe");
+        let res_sidecar = res_dir.join("sidecar").join("lookbusy-server.exe");
+        let exe_flat = exe_dir.join("lookbusy-server.exe");
+
+        std::fs::create_dir_all(exe_flat.parent().unwrap()).unwrap();
+        std::fs::write(&exe_flat, b"flat").unwrap();
+        assert_eq!(
+            find_packaged_sidecar_exe(&exe_dir, Some(&res_dir)),
+            Some(exe_flat.clone())
+        );
+
+        std::fs::create_dir_all(res_sidecar.parent().unwrap()).unwrap();
+        std::fs::write(&res_sidecar, b"res-sidecar").unwrap();
+        assert_eq!(
+            find_packaged_sidecar_exe(&exe_dir, Some(&res_dir)),
+            Some(res_sidecar.clone())
+        );
+
+        std::fs::create_dir_all(exe_sidecar.parent().unwrap()).unwrap();
+        std::fs::write(&exe_sidecar, b"exe-sidecar").unwrap();
+        assert_eq!(
+            find_packaged_sidecar_exe(&exe_dir, Some(&res_dir)),
+            Some(exe_sidecar)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
