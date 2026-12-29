@@ -65,12 +65,18 @@ def _build_pyinstaller() -> Path:
     entry = REPO_ROOT / "backend" / "server_entry.py"
     example_sources = REPO_ROOT / "config" / "sources.example.json"
     icons_dir = REPO_ROOT / "assets" / "icons"
+    plugins_dir = REPO_ROOT / "plugins"
+    skins_catalog_dir = REPO_ROOT / "skins_catalog"
     if not entry.is_file():
         raise FileNotFoundError(f"Missing server entrypoint: {entry}")
     if not example_sources.is_file():
         raise FileNotFoundError(f"Missing example sources: {example_sources}")
     if not icons_dir.is_dir():
         raise FileNotFoundError(f"Missing icons directory: {icons_dir}")
+    if not plugins_dir.is_dir():
+        raise FileNotFoundError(f"Missing plugins directory: {plugins_dir}")
+    if not skins_catalog_dir.is_dir():
+        raise FileNotFoundError(f"Missing skins catalog directory: {skins_catalog_dir}")
 
     work_dir = BUILD_ROOT / "work"
     spec_dir = BUILD_ROOT / "spec"
@@ -100,6 +106,10 @@ def _build_pyinstaller() -> Path:
         _format_add_data(example_sources, "config"),
         "--add-data",
         _format_add_data(icons_dir, "assets/icons"),
+        "--add-data",
+        _format_add_data(plugins_dir, "plugins"),
+        "--add-data",
+        _format_add_data(skins_catalog_dir, "skins_catalog"),
         "--collect-data",
         "trafilatura",
         "--collect-data",
@@ -236,6 +246,30 @@ def _smoke_test_sidecar(sidecar_exe: Path) -> None:
                     f"status={status} content_type={content_type} bytes={len(icon_bytes)}"
                 )
 
+            for mono_id in ("mono-dark", "mono-light"):
+                st_m, ct_m, b_m = _http_get(f"{api_base}/api/appearance/icon/{mono_id}")
+                if st_m != 200 or not ct_m.startswith("image/png") or not b_m:
+                    raise RuntimeError(f"/api/appearance/icon/{mono_id} check failed: status={st_m}")
+
+            st_p, _, body_p = _http_get(f"{api_base}/api/plugins")
+            plugins_data = json.loads(body_p.decode("utf-8"))
+            all_plugin_ids = {
+                item["id"]
+                for item in (plugins_data.get("installed") or []) + (plugins_data.get("catalog") or [])
+            }
+            expected_plugins = {"adhd-focus-reading", "reading-ruler", "word-meter"}
+            if st_p != 200 or not expected_plugins.issubset(all_plugin_ids):
+                raise RuntimeError(f"/api/plugins missing official plugins: got={sorted(all_plugin_ids)}")
+
+            st_s, _, body_s = _http_get(f"{api_base}/api/skins/custom")
+            skins_data = json.loads(body_s.decode("utf-8"))
+            all_skin_ids = {
+                item["id"]
+                for item in (skins_data.get("installed") or []) + (skins_data.get("catalog") or [])
+            }
+            if st_s != 200 or not {"slate-night", "warm-paper"}.issubset(all_skin_ids):
+                raise RuntimeError(f"/api/skins/custom missing catalog skins: got={sorted(all_skin_ids)}")
+
             db_path = data_dir / "workfeed.db"
             if not db_path.is_file():
                 raise RuntimeError(f"Expected SQLite DB was not created: {db_path}")
@@ -243,6 +277,7 @@ def _smoke_test_sidecar(sidecar_exe: Path) -> None:
             print(
                 f"[build_sidecar] Smoke PASS: {api_base} | "
                 f"sources={len(bootstrap['sources'])} | "
+                f"plugins={len(all_plugin_ids)} | skins={len(all_skin_ids)} | "
                 f"icon={len(icon_bytes)}B | db={db_path.name}"
             )
         finally:

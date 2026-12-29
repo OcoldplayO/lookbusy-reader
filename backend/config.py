@@ -46,6 +46,10 @@ def resolve_runtime_paths(
         "mp_session_path": secrets_dir / "wx_mp_session.json",
         "frontend_dist_dir": bundle_dir / "frontend" / "dist",
         "icons_dir": bundle_dir / "assets" / "icons",
+        "plugins_catalog_dir": bundle_dir / "plugins",
+        "skins_catalog_dir": bundle_dir / "skins_catalog",
+        "user_plugins_dir": data_dir / "plugins",
+        "user_skins_dir": data_dir / "skins",
     }
 
 
@@ -72,6 +76,18 @@ WEREAD_SESSION_PATH = _PATHS["weread_session_path"]
 MP_SESSION_PATH = _PATHS["mp_session_path"]
 FRONTEND_DIST_DIR = _PATHS["frontend_dist_dir"]
 ICONS_DIR = _PATHS["icons_dir"]
+PLUGINS_CATALOG_DIR = _PATHS["plugins_catalog_dir"]
+SKINS_CATALOG_DIR = _PATHS["skins_catalog_dir"]
+
+
+def get_user_plugins_dir() -> Path:
+    """Return writable user plugins dir derived dynamically from DATA_DIR."""
+    return DATA_DIR / "plugins"
+
+
+def get_user_skins_dir() -> Path:
+    """Return writable user skins dir derived dynamically from DATA_DIR."""
+    return DATA_DIR / "skins"
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -84,6 +100,8 @@ def ensure_dirs_and_migrate_secrets() -> None:
     """Create runtime data directories."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+    get_user_plugins_dir().mkdir(parents=True, exist_ok=True)
+    get_user_skins_dir().mkdir(parents=True, exist_ok=True)
 
 
 def make_http_client(

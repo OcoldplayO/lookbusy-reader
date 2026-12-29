@@ -16,13 +16,22 @@ LEGACY_SKIN_MAP: dict[str, str] = {
     "outlook": "mail",
     "feishu": "docs",
     "wps": "writer",
+    "mono": "mono-dark",
 }
-VALID_BUILTIN_SKINS: tuple[str, ...] = ("mail", "docs", "writer")
+VALID_BUILTIN_SKINS: tuple[str, ...] = (
+    "mail",
+    "docs",
+    "writer",
+    "mono-dark",
+    "mono-light",
+)
 ALLOWED_OVERRIDE_FIELDS: tuple[str, ...] = ("app_title", "boss_title", "icon_path")
 VALID_CLOSE_BEHAVIORS: tuple[str, ...] = ("ask", "tray", "exit")
 VALID_BLOG_FULLTEXT_MODES: tuple[str, ...] = ("rss_only", "smart", "always")
+VALID_READER_FONT_FAMILIES: tuple[str, ...] = ("sans", "serif")
 DEFAULT_SHORTCUT_NAME = "办公助手"
 _ILLEGAL_WIN_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "active_skin": "mail",
@@ -32,6 +41,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "sync_max_age_days": "30",
     "sync_blog_fulltext_mode": "smart",
     "auto_sync_interval_min": "0",
+    "reader_font_size": "17",
+    "reader_font_family": "sans",
     "skin_overrides": "{}",
     "sync_desktop_shortcut": "true",
     "desktop_shortcut_name": DEFAULT_SHORTCUT_NAME,
@@ -39,6 +50,39 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "last_non_wechat_sync": "",
     "last_wechat_sync": "",
 }
+
+
+def validate_slug(raw: str | None) -> str:
+    """Validate a safe lowercase identifier slug for skins/plugins."""
+    cleaned = str(raw or "").strip().lower()
+    if not _SLUG_RE.match(cleaned):
+        raise ValueError(f"无效的标识符: {raw!r}")
+    return cleaned
+
+
+def normalize_reader_font_size(raw: Any) -> str:
+    """Validate global reader font size (13..24 px)."""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("reader_font_size 必须是 13 到 24 之间的数字")
+    try:
+        val = float(str(raw).strip())
+    except (ValueError, TypeError) as exc:
+        raise ValueError("reader_font_size 必须是 13 到 24 之间的数字") from exc
+    if not (13.0 <= val <= 24.0):
+        raise ValueError("reader_font_size 必须是 13 到 24 之间的数字")
+    if abs(val - round(val)) < 1e-9:
+        return str(int(round(val)))
+    return f"{val:.1f}".rstrip("0").rstrip(".")
+
+
+def normalize_reader_font_family(raw: Any) -> str:
+    """Validate global reader font family ('sans' or 'serif')."""
+    cleaned = str(raw or "").strip().lower()
+    if cleaned not in VALID_READER_FONT_FAMILIES:
+        raise ValueError(
+            f"reader_font_family 必须是 {', '.join(VALID_READER_FONT_FAMILIES)} 之一"
+        )
+    return cleaned
 
 
 def normalize_sync_max_items(raw: Any) -> str:
@@ -318,6 +362,14 @@ def init_db(db_path: Path | None = None) -> None:
                 added_count INTEGER NOT NULL DEFAULT 0,
                 detail_json TEXT NOT NULL DEFAULT '{}'
             );
+
+            CREATE TABLE IF NOT EXISTS installed_plugins (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL DEFAULT 'official',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                installed_at TEXT NOT NULL
+            );
             """
         )
         conn.commit()
@@ -414,7 +466,7 @@ def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
     out = dict(DEFAULT_SETTINGS)
     for r in rows:
-        if r["key"] != "seeded_v1":
+        if r["key"] not in ("seeded_v1", "plugins_seeded_v1"):
             out[r["key"]] = r["value"]
     out["active_skin"] = normalize_skin_id(out.get("active_skin"))
     for key, validator in (
@@ -422,6 +474,8 @@ def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
         ("sync_max_age_days", normalize_sync_max_age_days),
         ("sync_blog_fulltext_mode", normalize_blog_fulltext_mode),
         ("auto_sync_interval_min", normalize_auto_sync_interval),
+        ("reader_font_size", normalize_reader_font_size),
+        ("reader_font_family", normalize_reader_font_family),
     ):
         try:
             out[key] = validator(out.get(key))

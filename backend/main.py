@@ -32,6 +32,8 @@ from backend.db import (
     normalize_auto_sync_interval,
     normalize_blog_fulltext_mode,
     normalize_close_behavior,
+    normalize_reader_font_family,
+    normalize_reader_font_size,
     normalize_shortcut_name,
     normalize_skin_id,
     normalize_skin_overrides,
@@ -41,6 +43,22 @@ from backend.db import (
     serialize_article,
     serialize_source,
     set_setting,
+    validate_slug,
+)
+from backend.extensions import (
+    ensure_default_plugins_seeded,
+    import_custom_skin,
+    import_local_plugin,
+    install_catalog_plugin,
+    install_catalog_skin,
+    is_known_skin_id,
+    list_custom_skins,
+    list_plugins,
+    resolve_plugin_asset,
+    resolve_skin_asset,
+    uninstall_custom_skin,
+    uninstall_plugin,
+    update_plugin,
 )
 from backend.fetchers.base import build_article, upsert_articles
 from backend.fetchers.reddit import normalize_reddit_rss
@@ -82,6 +100,11 @@ async def lifespan(_: FastAPI):
     ensure_dirs_and_migrate_secrets()
     init_db()
     seed_default_data()
+    conn = get_conn()
+    try:
+        ensure_default_plugins_seeded(conn)
+    finally:
+        conn.close()
     yield
 
 
@@ -150,6 +173,24 @@ class ClipBody(BaseModel):
     author: str = ""
     url: str = ""
     content_text: str = ""
+
+
+class PluginImportBody(BaseModel):
+    manifest: dict[str, Any] | None = None
+    main_js: str | None = None
+    styles_css: str | None = None
+    zip_base64: str | None = None
+
+
+class PluginPatchBody(BaseModel):
+    enabled: bool | None = None
+    config: dict[str, Any] | None = None
+
+
+class CustomSkinImportBody(BaseModel):
+    manifest: dict[str, Any] | None = None
+    css: str | None = None
+    zip_base64: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1129,7 +1170,11 @@ _MAX_CUSTOM_ICON_BYTES = 2 * 1024 * 1024
 @app.get("/api/appearance/icon/{skin_id}")
 def api_get_appearance_icon(skin_id: str):
     canonical = normalize_skin_id(skin_id)
-    if canonical not in {"mail", "docs", "writer", "app"}:
+    try:
+        canonical = validate_slug(canonical)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="未知的皮肤图标标识") from exc
+    if not is_known_skin_id(canonical):
         raise HTTPException(status_code=404, detail="未知的皮肤图标标识")
 
     if canonical != "app":
@@ -1163,8 +1208,23 @@ def api_get_appearance_icon(skin_id: str):
             except OSError:
                 pass
 
-    builtin_name = "app.png" if canonical == "app" else f"skin_{canonical}.png"
+        # Check installed S1 custom skin pack icon
+        skin_pack_icon = cfg.get_user_skins_dir() / canonical / "icon.png"
+        if skin_pack_icon.is_file():
+            return FileResponse(
+                str(skin_pack_icon),
+                media_type="image/png",
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Icon-Source": "skin-pack",
+                },
+            )
+
+    stem = canonical.replace("-", "_")
+    builtin_name = "app.png" if canonical == "app" else f"skin_{stem}.png"
     builtin_path = cfg.ICONS_DIR / builtin_name
+    if not builtin_path.is_file():
+        builtin_path = cfg.ICONS_DIR / "app.png"
     if not builtin_path.is_file():
         raise HTTPException(status_code=404, detail="内置图标资源缺失")
     return FileResponse(
@@ -1187,6 +1247,8 @@ def api_patch_settings(body: dict[str, Any]):
         "sync_max_age_days",
         "sync_blog_fulltext_mode",
         "auto_sync_interval_min",
+        "reader_font_size",
+        "reader_font_family",
         "skin_overrides",
         "sync_desktop_shortcut",
         "desktop_shortcut_name",
@@ -1197,6 +1259,8 @@ def api_patch_settings(body: dict[str, Any]):
         "sync_max_age_days": normalize_sync_max_age_days,
         "sync_blog_fulltext_mode": normalize_blog_fulltext_mode,
         "auto_sync_interval_min": normalize_auto_sync_interval,
+        "reader_font_size": normalize_reader_font_size,
+        "reader_font_family": normalize_reader_font_family,
     }
     conn = get_conn()
     try:
@@ -1204,7 +1268,10 @@ def api_patch_settings(body: dict[str, Any]):
             if k not in allowed:
                 continue
             if k == "active_skin":
-                set_setting(conn, k, normalize_skin_id(str(v)))
+                try:
+                    set_setting(conn, k, validate_slug(normalize_skin_id(str(v))))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
             elif k == "desktop_shortcut_name":
                 set_setting(conn, k, normalize_shortcut_name(None if v is None else str(v)))
             elif k == "close_behavior":
@@ -1276,6 +1343,157 @@ def api_export_opml():
         content=xml,
         media_type="application/xml; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="lookbusy-reader-subscriptions.opml"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# P1 Offline Hot-Pluggable Plugins
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/plugins")
+def api_list_plugins():
+    conn = get_conn()
+    try:
+        return list_plugins(conn)
+    finally:
+        conn.close()
+
+
+@app.post("/api/plugins/install/{plugin_id}")
+def api_install_plugin(plugin_id: str):
+    conn = get_conn()
+    try:
+        return install_catalog_plugin(conn, plugin_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.post("/api/plugins/import")
+def api_import_plugin(body: PluginImportBody):
+    conn = get_conn()
+    try:
+        return import_local_plugin(
+            conn,
+            zip_base64=body.zip_base64,
+            manifest=body.manifest,
+            main_js=body.main_js,
+            styles_css=body.styles_css,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.patch("/api/plugins/{plugin_id}")
+def api_patch_plugin(plugin_id: str, body: PluginPatchBody):
+    conn = get_conn()
+    try:
+        return update_plugin(conn, plugin_id, enabled=body.enabled, config=body.config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.delete("/api/plugins/{plugin_id}")
+def api_delete_plugin(plugin_id: str):
+    conn = get_conn()
+    try:
+        return uninstall_plugin(conn, plugin_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.get("/api/plugins/{plugin_id}/assets/{filename}")
+def api_get_plugin_asset(plugin_id: str, filename: str):
+    try:
+        asset_path, media_type = resolve_plugin_asset(plugin_id, filename)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        str(asset_path),
+        media_type=media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# S1 Custom Skin Packs
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/skins/custom")
+def api_list_custom_skins():
+    return list_custom_skins()
+
+
+@app.post("/api/skins/custom/install/{skin_id}")
+def api_install_custom_skin(skin_id: str):
+    try:
+        return install_catalog_skin(skin_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/skins/custom/import")
+def api_import_custom_skin(body: CustomSkinImportBody):
+    try:
+        return import_custom_skin(
+            zip_base64=body.zip_base64,
+            manifest=body.manifest,
+            css=body.css,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/skins/custom/{skin_id}")
+def api_delete_custom_skin(skin_id: str):
+    try:
+        result = uninstall_custom_skin(skin_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    conn = get_conn()
+    try:
+        settings = get_settings(conn)
+        if settings.get("active_skin") == result["uninstalled_id"]:
+            set_setting(conn, "active_skin", "mono-dark")
+            conn.commit()
+            result["reset_active_skin"] = "mono-dark"
+    finally:
+        conn.close()
+    return result
+
+
+@app.get("/api/skins/custom/{skin_id}/assets/{filename}")
+def api_get_custom_skin_asset(skin_id: str, filename: str):
+    try:
+        asset_path, media_type = resolve_skin_asset(skin_id, filename)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        str(asset_path),
+        media_type=media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
