@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 import xml.sax.saxutils as xml_utils
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -28,10 +29,14 @@ from backend.db import (
     get_conn,
     get_settings,
     init_db,
+    normalize_auto_sync_interval,
+    normalize_blog_fulltext_mode,
     normalize_close_behavior,
     normalize_shortcut_name,
     normalize_skin_id,
     normalize_skin_overrides,
+    normalize_sync_max_age_days,
+    normalize_sync_max_items,
     seed_default_data,
     serialize_article,
     serialize_source,
@@ -39,7 +44,7 @@ from backend.db import (
 )
 from backend.fetchers.base import build_article, upsert_articles
 from backend.fetchers.reddit import normalize_reddit_rss
-from backend.fetchers.rss import discover_rss_url
+from backend.fetchers.rss import discover_rss_url, discover_rss_with_meta
 from backend.fetchers.web_clip import fetch_single_web_article
 from backend.fetchers.wechat_weread import (
     fetch_single_wechat_article,
@@ -48,7 +53,28 @@ from backend.fetchers.wechat_weread import (
     resolve_weread_book_id,
 )
 from backend.image_proxy import fetch_proxied_image
+from backend.source_importer import (
+    compute_source_fingerprints,
+    detect_platform_and_target,
+    find_duplicate_name,
+    load_existing_fingerprints,
+    parse_batch_lines,
+    parse_json_sources_text,
+    parse_opml_text,
+    probe_reddit_rss,
+    probe_threads_account,
+    probe_x_account,
+    resolve_source_spec,
+)
 from backend.sync_service import sync_service
+
+_DEFAULT_DISCOVER_RSS_URL = discover_rss_url
+_DEFAULT_DISCOVER_RSS_META = discover_rss_with_meta
+_DEFAULT_FETCH_WECHAT = fetch_single_wechat_article
+_DEFAULT_PROBE_REDDIT = probe_reddit_rss
+_DEFAULT_PROBE_X = probe_x_account
+_DEFAULT_PROBE_THREADS = probe_threads_account
+_MAX_BATCH_ITEMS = 200
 
 
 @asynccontextmanager
@@ -87,11 +113,24 @@ class MarkAllReadBody(BaseModel):
 
 
 class SourceCreateBody(BaseModel):
-    platform: str
+    platform: str = "auto"
     name: str = ""
     alias: str = ""
     url: str = ""
     handle: str = ""
+    verify: bool = True
+
+
+class SourceBatchBody(BaseModel):
+    text: str
+    verify: bool = True
+
+
+class SourceImportBody(BaseModel):
+    content: str
+    format: str = "auto"
+    filename: str = ""
+    verify: bool | None = None
 
 
 class SourcePatchBody(BaseModel):
@@ -102,6 +141,7 @@ class SourcePatchBody(BaseModel):
 
 class SyncBody(BaseModel):
     scope: str = "non_wechat"
+    source_ids: list[str] | None = None
 
 
 class ClipBody(BaseModel):
@@ -355,114 +395,461 @@ def api_list_sources():
         conn.close()
 
 
+def _resolve_with_active_hooks(
+    raw_input: str,
+    *,
+    platform: str = "auto",
+    name: str = "",
+    alias: str = "",
+    handle: str = "",
+    email: str = "",
+    explicit_rss_url: str = "",
+    explicit_config: dict[str, Any] | None = None,
+    enabled: bool = True,
+    verify: bool = True,
+) -> dict[str, Any]:
+    discover_fn = discover_rss_url if discover_rss_url is not _DEFAULT_DISCOVER_RSS_URL else None
+    return resolve_source_spec(
+        raw_input,
+        platform=platform,
+        name=name,
+        alias=alias,
+        handle=handle,
+        email=email,
+        explicit_rss_url=explicit_rss_url,
+        explicit_config=explicit_config,
+        enabled=enabled,
+        verify=verify,
+        discover_rss_fn=discover_fn,
+        discover_rss_meta_fn=discover_rss_with_meta,
+        fetch_wechat_fn=fetch_single_wechat_article,
+        probe_reddit_fn=probe_reddit_rss,
+        probe_x_fn=probe_x_account,
+        probe_threads_fn=probe_threads_account,
+    )
+
+
+def _insert_resolved_source(
+    conn,
+    spec: dict[str, Any],
+    preferred_id: str = "",
+    existing_ids: set[str] | None = None,
+) -> str:
+    sid = preferred_id.strip() if preferred_id else ""
+    if not sid or (existing_ids is not None and sid in existing_ids):
+        sid = _slug_source_id(spec["platform"])
+    elif existing_ids is None:
+        hit = conn.execute("SELECT 1 FROM sources WHERE id = ?", (sid,)).fetchone()
+        if hit is not None:
+            sid = _slug_source_id(spec["platform"])
+    conn.execute(
+        """
+        INSERT INTO sources (id, platform, name, alias, handle, email, url, config_json, enabled, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            sid,
+            spec["platform"],
+            spec["name"],
+            spec["alias"],
+            spec["handle"],
+            spec["email"],
+            spec["url"],
+            json.dumps(spec["config"], ensure_ascii=False),
+            1 if spec.get("enabled", True) else 0,
+            now_local_str(),
+        ),
+    )
+    if existing_ids is not None:
+        existing_ids.add(sid)
+    return sid
+
+
+def _run_batch_resolution(
+    entries: list[dict[str, Any]],
+    *,
+    existing_snapshot: dict[str, str],
+    verify: bool,
+    source_kind: str = "batch",
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    to_resolve: list[tuple[int, dict[str, Any]]] = []
+
+    for idx, entry in enumerate(entries):
+        if entry.get("invalid"):
+            results.append(
+                {
+                    "idx": idx,
+                    "line": entry["line"],
+                    "raw": entry["raw"],
+                    "platform": "",
+                    "name": "",
+                    "status": "failed",
+                    "reason": str(entry["invalid"]),
+                    "warning": "",
+                    "spec": None,
+                }
+            )
+            continue
+
+        raw_input = str(entry.get("input") or "").strip()
+        explicit_plat = str(entry.get("platform") or "auto").strip().lower() or "auto"
+        explicit_rss = str(entry.get("rss_url") or "").strip()
+        explicit_cfg = entry.get("config") if isinstance(entry.get("config"), dict) else None
+        raw_name = str(entry.get("name") or "").strip()
+        raw_handle = str(entry.get("handle") or "").strip()
+
+        # Quick pre-check for obvious syntactic duplicates before hitting the network
+        try:
+            detected_plat, detected_target = detect_platform_and_target(
+                raw_input or raw_handle or raw_name, explicit_plat
+            )
+        except ValueError as exc:
+            results.append(
+                {
+                    "idx": idx,
+                    "line": entry["line"],
+                    "raw": entry["raw"],
+                    "platform": "",
+                    "name": raw_name,
+                    "status": "failed",
+                    "reason": str(exc),
+                    "warning": "",
+                    "spec": None,
+                }
+            )
+            continue
+
+        pre_cfg = dict(explicit_cfg) if explicit_cfg else {}
+        if explicit_rss:
+            pre_cfg.setdefault("rss_url", explicit_rss)
+        pre_fps = compute_source_fingerprints(
+            detected_plat,
+            url=detected_target if detected_plat != "wechat" else "",
+            handle=raw_handle or (detected_target if detected_plat in ("x", "threads", "reddit") else ""),
+            config=pre_cfg,
+            name=raw_name,
+        )
+        # Skip pre-network dedup for raw WeChat article URLs without book_id yet
+        if detected_plat == "wechat" and not any(fp.startswith("wechat:mp_wxs_") for fp in pre_fps):
+            pre_fps = set()
+        dup = find_duplicate_name(pre_fps, existing_snapshot)
+        if dup is not None:
+            results.append(
+                {
+                    "idx": idx,
+                    "line": entry["line"],
+                    "raw": entry["raw"],
+                    "platform": detected_plat,
+                    "name": raw_name or dup,
+                    "status": "skipped",
+                    "reason": f"已存在相同订阅源：{dup}",
+                    "warning": "",
+                    "spec": None,
+                }
+            )
+            continue
+
+        to_resolve.append((idx, entry))
+
+    def _worker(pair: tuple[int, dict[str, Any]]) -> dict[str, Any]:
+        idx, entry = pair
+        raw_input = str(entry.get("input") or "").strip()
+        try:
+            spec = _resolve_with_active_hooks(
+                raw_input,
+                platform=str(entry.get("platform") or "auto"),
+                name=str(entry.get("name") or ""),
+                alias=str(entry.get("alias") or ""),
+                handle=str(entry.get("handle") or ""),
+                email=str(entry.get("email") or ""),
+                explicit_rss_url=str(entry.get("rss_url") or ""),
+                explicit_config=entry.get("config") if isinstance(entry.get("config"), dict) else None,
+                enabled=bool(entry.get("enabled", True)),
+                verify=verify,
+            )
+            if source_kind == "json" and not verify:
+                spec["reason"] = "已从 JSON 导入"
+            elif source_kind == "opml" and not verify:
+                spec["reason"] = "已从 OPML 导入"
+            return {
+                "idx": idx,
+                "line": entry["line"],
+                "raw": entry["raw"],
+                "platform": spec["platform"],
+                "name": spec["name"],
+                "status": "pending_insert",
+                "reason": spec["reason"],
+                "warning": spec.get("warning", ""),
+                "preferred_id": str(entry.get("id") or ""),
+                "spec": spec,
+            }
+        except ValueError as exc:
+            return {
+                "idx": idx,
+                "line": entry["line"],
+                "raw": entry["raw"],
+                "platform": str(entry.get("platform") or ""),
+                "name": str(entry.get("name") or ""),
+                "status": "failed",
+                "reason": str(exc),
+                "warning": "",
+                "spec": None,
+            }
+        except Exception as exc:
+            return {
+                "idx": idx,
+                "line": entry["line"],
+                "raw": entry["raw"],
+                "platform": str(entry.get("platform") or ""),
+                "name": str(entry.get("name") or ""),
+                "status": "failed",
+                "reason": f"解析失败：{exc}",
+                "warning": "",
+                "spec": None,
+            }
+
+    if to_resolve:
+        max_workers = 4 if verify else 1
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for item in pool.map(_worker, to_resolve):
+                results.append(item)
+
+    results.sort(key=lambda r: r["idx"])
+    return results
+
+
+def _commit_batch_results(conn, resolved_items: list[dict[str, Any]]) -> dict[str, Any]:
+    existing_fps = load_existing_fingerprints(conn)
+    existing_ids = {r[0] for r in conn.execute("SELECT id FROM sources").fetchall()}
+    added = 0
+    skipped = 0
+    failed = 0
+    out_items: list[dict[str, Any]] = []
+
+    for item in resolved_items:
+        status = item["status"]
+        if status == "pending_insert" and item["spec"] is not None:
+            spec = item["spec"]
+            dup = find_duplicate_name(spec["fingerprints"], existing_fps)
+            if dup is not None:
+                status = "skipped"
+                reason = f"已存在相同订阅源：{dup}"
+                skipped += 1
+            else:
+                _insert_resolved_source(
+                    conn,
+                    spec,
+                    preferred_id=str(item.get("preferred_id") or ""),
+                    existing_ids=existing_ids,
+                )
+                for fp in spec["fingerprints"]:
+                    existing_fps.setdefault(fp, spec["name"])
+                status = "added"
+                reason = item["reason"]
+                added += 1
+            out_items.append(
+                {
+                    "line": item["line"],
+                    "raw": item["raw"],
+                    "platform": spec["platform"],
+                    "name": spec["name"],
+                    "status": status,
+                    "reason": reason,
+                    "warning": item.get("warning", ""),
+                }
+            )
+        else:
+            if status == "skipped":
+                skipped += 1
+            else:
+                failed += 1
+            out_items.append(
+                {
+                    "line": item["line"],
+                    "raw": item["raw"],
+                    "platform": item["platform"],
+                    "name": item["name"],
+                    "status": status,
+                    "reason": item["reason"],
+                    "warning": item.get("warning", ""),
+                }
+            )
+
+    if added > 0:
+        conn.commit()
+    return {
+        "ok": True,
+        "total": len(out_items),
+        "added": added,
+        "skipped": skipped,
+        "failed": failed,
+        "items": out_items,
+    }
+
+
 @app.post("/api/sources")
 async def api_create_source(body: SourceCreateBody):
-    platform = body.platform.strip().lower()
-    if platform not in ("blog", "x", "wechat", "threads", "reddit", "clip"):
-        raise HTTPException(status_code=400, detail="不支持的平台类型")
-
-    raw_url = body.url.strip()
-    raw_name = body.name.strip()
-    raw_handle = body.handle.strip()
-    raw_alias = body.alias.strip()
-
-    if not raw_url and not raw_name and not raw_handle:
+    raw_input = body.url.strip() or body.handle.strip() or body.name.strip()
+    if not raw_input:
         raise HTTPException(status_code=400, detail="请至少填写名称、账号或链接")
 
-    config: dict[str, Any] = {}
-    name = raw_name
-    handle = raw_handle
-    email = f"{platform}@digest.local"
-    url = raw_url
-
-    if platform == "x":
-        m = re.search(r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)", raw_url or raw_name)
-        uname = (m.group(1) if m else (raw_handle or raw_name)).lstrip("@").strip()
-        if not uname:
-            raise HTTPException(status_code=400, detail="无法识别 X 用户名")
-        name = raw_name or f"@{uname}"
-        if not name.startswith("@"):
-            name = f"@{uname}"
-        handle = uname
-        url = f"https://x.com/{uname}"
-        email = f"{uname.lower()}@updates.local"
-        config = {"username": uname}
-
-    elif platform == "threads":
-        m = re.search(r"threads\.(?:com|net)/@?([A-Za-z0-9_.]+)", raw_url or raw_name)
-        uname = (m.group(1) if m else (raw_handle or raw_name)).lstrip("@").strip()
-        name = raw_name or f"@{uname}"
-        handle = uname
-        url = f"https://www.threads.com/@{uname}"
-        email = f"{uname.lower()}@threads.local"
-        config = {"username": uname}
-
-    elif platform == "reddit":
-        rss_url = normalize_reddit_rss(raw_url or raw_handle or raw_name)
-        m = re.search(r"reddit\.com/(r/[A-Za-z0-9_]+|user/[A-Za-z0-9_-]+)", rss_url)
-        label = m.group(1) if m else (raw_name or "reddit")
-        name = raw_name or label
-        handle = label
-        url = rss_url.removesuffix("/.rss")
-        email = "reddit@updates.local"
-        config = {"rss_url": rss_url}
-
-    elif platform == "wechat":
-        candidate = raw_url or raw_handle or raw_name
-        book_id = resolve_weread_book_id(candidate)
-        if not book_id.startswith("MP_WXS_") and "mp.weixin.qq.com/s/" in raw_url:
-            parsed = await anyio.to_thread.run_sync(fetch_single_wechat_article, raw_url)
-            if parsed.get("book_id"):
-                book_id = parsed["book_id"]
-            if not name and parsed.get("author"):
-                name = parsed["author"]
-        if not book_id.startswith("MP_WXS_"):
-            raise HTTPException(
-                status_code=400,
-                detail="请提供 MP_WXS_* 编号、含 __biz 的链接，或任意一篇公众号文章链接以自动识别",
+    try:
+        spec = await anyio.to_thread.run_sync(
+            lambda: _resolve_with_active_hooks(
+                raw_input,
+                platform=body.platform,
+                name=body.name,
+                alias=body.alias,
+                handle=body.handle,
+                verify=body.verify,
             )
-        name = name or book_id
-        handle = handle or book_id
-        email = "wechat@digest.local"
-        config = {"book_id": book_id}
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    elif platform == "blog":
-        if not raw_url:
-            raise HTTPException(status_code=400, detail="请填写博客网址或 RSS 链接")
-        if not raw_url.startswith(("http://", "https://")):
-            raw_url = "https://" + raw_url
-        url = raw_url
-        rss_url = await anyio.to_thread.run_sync(discover_rss_url, raw_url)
-        if not rss_url:
-            rss_url = raw_url
-        host = (urlparse(raw_url).hostname or raw_url).removeprefix("www.")
-        name = name or host
-        handle = handle or "RSS + 正文提取"
-        email = f"feed@{host}"
-        config = {"rss_url": rss_url, "fetch_fulltext": True}
-
-    else:  # clip
-        name = name or "手动剪藏"
-        handle = handle or "手动剪藏"
-        email = "archive@clip.local"
-        config = {"manual_only": True}
-
-    alias = raw_alias or f"{name}（周报）"
-    sid = _slug_source_id(platform)
     conn = get_conn()
     try:
-        conn.execute(
-            """
-            INSERT INTO sources (id, platform, name, alias, handle, email, url, config_json, enabled, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-            """,
-            (sid, platform, name, alias, handle, email, url, json.dumps(config, ensure_ascii=False), now_local_str()),
-        )
+        existing_fps = load_existing_fingerprints(conn)
+        dup_name = find_duplicate_name(spec["fingerprints"], existing_fps)
+        if dup_name is not None:
+            raise HTTPException(status_code=409, detail=f"已存在相同订阅源：{dup_name}")
+        sid = _insert_resolved_source(conn, spec)
         conn.commit()
         row = conn.execute("SELECT * FROM sources WHERE id = ?", (sid,)).fetchone()
-        return serialize_source(row, {})
+        payload = serialize_source(row, {})
+        payload["warning"] = spec.get("warning", "")
+        return payload
     finally:
         conn.close()
+
+
+@app.post("/api/sources/batch")
+async def api_batch_create_sources(body: SourceBatchBody):
+    entries = parse_batch_lines(body.text)
+    if not entries:
+        raise HTTPException(status_code=400, detail="未检测到有效的订阅源行（空行和 # 注释会自动忽略）")
+    if len(entries) > _MAX_BATCH_ITEMS:
+        raise HTTPException(status_code=400, detail=f"单次最多支持导入 {_MAX_BATCH_ITEMS} 条订阅源")
+
+    conn = get_conn()
+    try:
+        existing_snapshot = load_existing_fingerprints(conn)
+    finally:
+        conn.close()
+
+    resolved = await anyio.to_thread.run_sync(
+        lambda: _run_batch_resolution(
+            entries,
+            existing_snapshot=existing_snapshot,
+            verify=body.verify,
+            source_kind="batch",
+        )
+    )
+
+    conn = get_conn()
+    try:
+        return _commit_batch_results(conn, resolved)
+    finally:
+        conn.close()
+
+
+@app.post("/api/sources/import")
+async def api_import_sources(body: SourceImportBody):
+    raw_content = (body.content or "").lstrip("\ufeff").strip()
+    if not raw_content:
+        raise HTTPException(status_code=400, detail="导入内容为空")
+
+    fmt = (body.format or "auto").strip().lower()
+    if fmt == "auto":
+        fname = (body.filename or "").strip().lower()
+        if fname.endswith(".json"):
+            fmt = "json"
+        elif fname.endswith((".opml", ".xml")):
+            fmt = "opml"
+        elif raw_content.startswith(("{", "[")):
+            fmt = "json"
+        elif raw_content.startswith("<"):
+            fmt = "opml"
+        else:
+            raise HTTPException(status_code=400, detail="无法识别文件格式，请上传 .opml / .xml / .json 文件")
+
+    if fmt not in ("json", "opml"):
+        raise HTTPException(status_code=400, detail=f"不支持的导入格式：{body.format}")
+
+    try:
+        entries = parse_json_sources_text(raw_content) if fmt == "json" else parse_opml_text(raw_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if len(entries) > _MAX_BATCH_ITEMS:
+        raise HTTPException(status_code=400, detail=f"单次最多支持导入 {_MAX_BATCH_ITEMS} 条订阅源")
+
+    should_verify = (fmt == "opml") if body.verify is None else bool(body.verify)
+
+    conn = get_conn()
+    try:
+        existing_snapshot = load_existing_fingerprints(conn)
+    finally:
+        conn.close()
+
+    resolved = await anyio.to_thread.run_sync(
+        lambda: _run_batch_resolution(
+            entries,
+            existing_snapshot=existing_snapshot,
+            verify=should_verify,
+            source_kind=fmt,
+        )
+    )
+
+    conn = get_conn()
+    try:
+        return _commit_batch_results(conn, resolved)
+    finally:
+        conn.close()
+
+
+@app.get("/api/sources/export")
+def api_export_sources_json():
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, platform, name, alias, handle, email, url, config_json, enabled
+            FROM sources
+            ORDER BY rowid ASC
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    sources = []
+    for r in rows:
+        try:
+            src_cfg = json.loads(r["config_json"] or "{}")
+            if not isinstance(src_cfg, dict):
+                src_cfg = {}
+        except ValueError:
+            src_cfg = {}
+        sources.append(
+            {
+                "id": r["id"],
+                "platform": r["platform"],
+                "name": r["name"],
+                "alias": r["alias"],
+                "handle": r["handle"] or "",
+                "email": r["email"] or "feed@digest.local",
+                "url": r["url"] or "",
+                "config": src_cfg,
+                "enabled": bool(r["enabled"]),
+            }
+        )
+    payload = json.dumps({"version": 1, "sources": sources}, ensure_ascii=False, indent=2) + "\n"
+    return Response(
+        content=payload,
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="lookbusy-reader-sources.json"'},
+    )
 
 
 @app.patch("/api/sources/{source_id}")
@@ -506,8 +893,28 @@ def api_delete_source(source_id: str):
 
 @app.post("/api/sync")
 async def api_sync(body: SyncBody):
-    res = await anyio.to_thread.run_sync(sync_service.run_sync, body.scope)
+    res = await anyio.to_thread.run_sync(sync_service.run_sync, body.scope, body.source_ids)
     return res
+
+
+@app.post("/api/sync/start")
+async def api_sync_start(body: SyncBody):
+    res = await anyio.to_thread.run_sync(
+        sync_service.start_sync_async,
+        body.scope,
+        body.source_ids,
+    )
+    return res
+
+
+@app.get("/api/sync/status")
+def api_sync_status():
+    return sync_service.get_status()
+
+
+@app.post("/api/sync/cancel")
+def api_sync_cancel():
+    return sync_service.cancel_sync()
 
 
 @app.get("/api/wechat/status")
@@ -776,10 +1183,20 @@ def api_patch_settings(body: dict[str, Any]):
         "active_skin",
         "alias_mode",
         "auto_sync_on_startup",
+        "sync_max_items",
+        "sync_max_age_days",
+        "sync_blog_fulltext_mode",
+        "auto_sync_interval_min",
         "skin_overrides",
         "sync_desktop_shortcut",
         "desktop_shortcut_name",
         "close_behavior",
+    }
+    validators = {
+        "sync_max_items": normalize_sync_max_items,
+        "sync_max_age_days": normalize_sync_max_age_days,
+        "sync_blog_fulltext_mode": normalize_blog_fulltext_mode,
+        "auto_sync_interval_min": normalize_auto_sync_interval,
     }
     conn = get_conn()
     try:
@@ -795,6 +1212,16 @@ def api_patch_settings(body: dict[str, Any]):
                     set_setting(conn, k, normalize_close_behavior(None if v is None else str(v)))
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
+            elif k in validators:
+                try:
+                    set_setting(conn, k, validators[k](v))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            elif k == "auto_sync_on_startup":
+                if isinstance(v, bool):
+                    set_setting(conn, k, "true" if v else "false")
+                else:
+                    set_setting(conn, k, "true" if str(v).strip().lower() == "true" else "false")
             elif k == "skin_overrides":
                 try:
                     normalized = normalize_skin_overrides(v)

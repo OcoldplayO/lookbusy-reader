@@ -76,6 +76,7 @@ const DocsSkin: React.FC<SkinProps> = ({
   search,
   aliasMode,
   syncingNonWechat,
+  syncProgressText,
   availableSkins,
   activeSkinId,
   mobileReading,
@@ -186,10 +187,13 @@ const DocsSkin: React.FC<SkinProps> = ({
 
         <button
           type="button"
-          className="fs-rail-btn"
-          title="刷新博客与 X"
+          className={`fs-rail-btn ${syncingNonWechat ? 'active' : ''}`}
+          title={
+            syncingNonWechat
+              ? `同步进行中（${syncProgressText || '刷新中…'}），点击查看进度详情`
+              : '刷新博客与 X'
+          }
           onClick={onSyncNonWechat}
-          disabled={syncingNonWechat}
         >
           <IconRefresh className={syncingNonWechat ? 'spin' : ''} />
         </button>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiUrl } from '../api';
 import {
   createOrUpdateDesktopShortcut,
@@ -8,11 +8,22 @@ import {
   type DesktopShortcutStatus,
 } from '../desktop';
 import type { SkinMeta } from '../skins/types';
-import type { Article, CloseBehavior, Platform, Settings, SkinOverride, Source } from '../types';
+import type {
+  Article,
+  BlogFulltextMode,
+  CloseBehavior,
+  Platform,
+  Settings,
+  SkinOverride,
+  Source,
+  SourceImportReport,
+} from '../types';
 import { platformLabel, sourceStrategyText } from '../utils/format';
-import { IconClose, IconTrash } from './Icons';
+import { detectSourceInput } from '../utils/sourceDetect';
+import { IconClose, IconRefresh, IconTrash } from './Icons';
 
-type ManageTab = 'sources' | 'clip' | 'appearance';
+type ManageTab = 'sources' | 'sync' | 'clip' | 'appearance';
+type AddMode = 'single' | 'batch' | 'file';
 
 function parseOverrides(raw?: string): Record<string, SkinOverride> {
   if (!raw) return {};
@@ -32,6 +43,8 @@ interface ManageModalProps {
   settings: Settings;
   activeSkinId: string;
   availableSkins: SkinMeta[];
+  syncingNonWechat?: boolean;
+  onRefreshSingleSource?: (source: Source) => void;
   onSettingsUpdated: (settings: Settings) => void;
   onClose: () => void;
   onSourcesChanged: () => Promise<void>;
@@ -46,6 +59,8 @@ export const ManageModal: React.FC<ManageModalProps> = ({
   settings,
   activeSkinId,
   availableSkins,
+  syncingNonWechat = false,
+  onRefreshSingleSource,
   onSettingsUpdated,
   onClose,
   onSourcesChanged,
@@ -54,13 +69,39 @@ export const ManageModal: React.FC<ManageModalProps> = ({
 }) => {
   const [tab, setTab] = useState<ManageTab>(initialTab);
   const [aliasDrafts, setAliasDrafts] = useState<Record<string, string>>({});
+  const wasOpenRef = useRef(false);
 
-  // Add source form
-  const [newPlatform, setNewPlatform] = useState<Platform>('blog');
+  // Delete confirmation modal state
+  const [deleteTarget, setDeleteTarget] = useState<Source | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Add / import source state
+  const [addMode, setAddMode] = useState<AddMode>('single');
+  const [quickInput, setQuickInput] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [newPlatform, setNewPlatform] = useState<Platform | 'auto'>('auto');
   const [newName, setNewName] = useState('');
-  const [newUrl, setNewUrl] = useState('');
   const [newAlias, setNewAlias] = useState('');
+  const [verifySingle, setVerifySingle] = useState(true);
   const [adding, setAdding] = useState(false);
+
+  // Batch paste import state
+  const [batchText, setBatchText] = useState('');
+  const [verifyBatch, setVerifyBatch] = useState(true);
+  const [batching, setBatching] = useState(false);
+
+  // File import (OPML / JSON) state
+  const [importFileName, setImportFileName] = useState('');
+  const [importFileSize, setImportFileSize] = useState(0);
+  const [importFileContent, setImportFileContent] = useState('');
+  const [importFileFormat, setImportFileFormat] = useState<'auto' | 'opml' | 'json'>('auto');
+  const [verifyFile, setVerifyFile] = useState(true);
+  const [importingFile, setImportingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Shared report for batch/file import
+  const [importReport, setImportReport] = useState<SourceImportReport | null>(null);
+  const [keptFailedHint, setKeptFailedHint] = useState(false);
 
   // Clip form
   const [clipPlatform, setClipPlatform] = useState('clip');
@@ -86,6 +127,14 @@ export const ManageModal: React.FC<ManageModalProps> = ({
   const [syncingShortcut, setSyncingShortcut] = useState(false);
   const desktopMode = isDesktopApp();
 
+  // Sync settings form (Config Option A)
+  const [syncMaxItems, setSyncMaxItems] = useState('10');
+  const [syncMaxAgeDays, setSyncMaxAgeDays] = useState('30');
+  const [syncFulltextMode, setSyncFulltextMode] = useState<BlogFulltextMode>('smart');
+  const [autoSyncIntervalMin, setAutoSyncIntervalMin] = useState('0');
+  const [autoSyncOnStartup, setAutoSyncOnStartup] = useState(false);
+  const [savingSyncSettings, setSavingSyncSettings] = useState(false);
+
   const [errorMsg, setErrorMsg] = useState('');
 
   const syncOverrideDraft = (skinId: string, rawOverrides?: string) => {
@@ -96,15 +145,17 @@ export const ManageModal: React.FC<ManageModalProps> = ({
     setOvIconPath(cur.icon_path || '');
   };
 
+  // Reset tab & modal transient state ONLY on closed -> open transition
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
       setTab(initialTab);
       setErrorMsg('');
-      const drafts: Record<string, string> = {};
-      sources.forEach((s) => {
-        drafts[s.id] = s.alias;
-      });
-      setAliasDrafts(drafts);
+      setDeleteTarget(null);
+      setAddMode('single');
+      setShowAdvanced(false);
+      setImportReport(null);
+      setKeptFailedHint(false);
       setEditSkinId(activeSkinId);
       syncOverrideDraft(activeSkinId, settings.skin_overrides);
       const nextShortcutName = settings.desktop_shortcut_name || '办公助手';
@@ -115,24 +166,65 @@ export const ManageModal: React.FC<ManageModalProps> = ({
       setShortcutName(nextShortcutName);
       setSyncShortcut(nextSyncShortcut);
       setCloseBehavior(nextClose);
+      setSyncMaxItems(settings.sync_max_items || '10');
+      setSyncMaxAgeDays(settings.sync_max_age_days || '30');
+      const rawFt = (settings.sync_blog_fulltext_mode || 'smart').toLowerCase();
+      setSyncFulltextMode(
+        rawFt === 'rss_only' || rawFt === 'always' ? rawFt : 'smart',
+      );
+      setAutoSyncIntervalMin(settings.auto_sync_interval_min || '0');
+      setAutoSyncOnStartup(settings.auto_sync_on_startup === 'true');
       if (desktopMode) {
         void getDesktopShortcutStatus(nextShortcutName).then((st) => {
           setShortcutStatus(st);
         });
       }
       setPreviewNonce((n) => n + 1);
+    } else if (!open) {
+      wasOpenRef.current = false;
+      setDeleteTarget(null);
     }
   }, [
     open,
     initialTab,
-    sources,
     activeSkinId,
     settings.skin_overrides,
     settings.desktop_shortcut_name,
     settings.sync_desktop_shortcut,
     settings.close_behavior,
+    settings.sync_max_items,
+    settings.sync_max_age_days,
+    settings.sync_blog_fulltext_mode,
+    settings.auto_sync_interval_min,
+    settings.auto_sync_on_startup,
     desktopMode,
   ]);
+
+  // Keep alias drafts synced when sources update WITHOUT resetting active tab
+  useEffect(() => {
+    if (!open) return;
+    const drafts: Record<string, string> = {};
+    sources.forEach((s) => {
+      drafts[s.id] = s.alias;
+    });
+    setAliasDrafts(drafts);
+  }, [open, sources]);
+
+  // Capture Escape so it closes only the delete confirmation dialog when open
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!deleting) setDeleteTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [deleteTarget, deleting]);
+
+  const detectedInfo = useMemo(() => detectSourceInput(quickInput), [quickInput]);
 
   if (!open) return null;
 
@@ -157,39 +249,155 @@ export const ManageModal: React.FC<ManageModalProps> = ({
     }
   };
 
-  const removeSource = async (src: Source) => {
+  const confirmDeleteSource = async () => {
+    if (!deleteTarget || deleting) return;
+    const target = deleteTarget;
+    setDeleting(true);
     try {
-      await api.deleteSource(src.id);
+      await api.deleteSource(target.id);
+      setDeleteTarget(null);
       await onSourcesChanged();
-      onToast(`已移除订阅源「${src.name}」`);
+      onToast(`已移除订阅源「${target.name}」`);
     } catch (err) {
       onToast(`删除失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleAddSource = async () => {
     setErrorMsg('');
-    if (!newName.trim() && !newUrl.trim()) {
-      setErrorMsg('请至少填写名称/账号或链接');
+    setImportReport(null);
+    setKeptFailedHint(false);
+    if (!quickInput.trim() && !newName.trim()) {
+      setErrorMsg('请粘贴订阅源链接、@handle 或 MP_WXS_* 编号');
       return;
     }
     setAdding(true);
     try {
-      await api.createSource({
+      const created = await api.createSource({
         platform: newPlatform,
+        url: quickInput.trim(),
         name: newName.trim(),
-        url: newUrl.trim(),
         alias: newAlias.trim(),
+        verify: verifySingle,
       });
+      setQuickInput('');
       setNewName('');
-      setNewUrl('');
       setNewAlias('');
+      setNewPlatform('auto');
       await onSourcesChanged();
-      onToast('已添加订阅源');
+      if (created.warning) {
+        onToast(`已添加「${created.name}」（${created.warning}）`);
+      } else {
+        onToast(`已添加订阅源「${created.name}」`);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setAdding(false);
+    }
+  };
+
+  const handleBatchImport = async () => {
+    setErrorMsg('');
+    setKeptFailedHint(false);
+    if (!batchText.trim()) {
+      setErrorMsg('请先在文本框中粘贴订阅源（每行一条）');
+      return;
+    }
+    setBatching(true);
+    try {
+      const report = await api.batchCreateSources({
+        text: batchText,
+        verify: verifyBatch,
+      });
+      setImportReport(report);
+      const failedLines = report.items
+        .filter((it) => it.status === 'failed')
+        .map((it) => it.raw);
+      if (failedLines.length > 0) {
+        setBatchText(failedLines.join('\n'));
+        setKeptFailedHint(true);
+      } else {
+        setBatchText('');
+      }
+      if (report.added > 0) {
+        await onSourcesChanged();
+      }
+      onToast(
+        `批量处理完成：新增 ${report.added}，跳过 ${report.skipped}，失败 ${report.failed}`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatching(false);
+    }
+  };
+
+  const handleSelectImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorMsg('');
+    setImportReport(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      setErrorMsg('导入文件不能超过 4 MB');
+      e.target.value = '';
+      return;
+    }
+    try {
+      const content = await file.text();
+      const lower = file.name.toLowerCase();
+      let fmt: 'auto' | 'opml' | 'json' = 'auto';
+      if (lower.endsWith('.json')) {
+        fmt = 'json';
+        setVerifyFile(false);
+      } else if (lower.endsWith('.opml') || lower.endsWith('.xml')) {
+        fmt = 'opml';
+        setVerifyFile(true);
+      } else if (content.trimStart().startsWith('{') || content.trimStart().startsWith('[')) {
+        fmt = 'json';
+        setVerifyFile(false);
+      } else if (content.trimStart().startsWith('<')) {
+        fmt = 'opml';
+        setVerifyFile(true);
+      }
+      setImportFileName(file.name);
+      setImportFileSize(file.size);
+      setImportFileContent(content);
+      setImportFileFormat(fmt);
+    } catch (err) {
+      setErrorMsg(`读取文件失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleImportFile = async () => {
+    setErrorMsg('');
+    if (!importFileContent.trim()) {
+      setErrorMsg('请先选择 .opml / .xml 或 .json 文件');
+      return;
+    }
+    setImportingFile(true);
+    try {
+      const report = await api.importSources({
+        content: importFileContent,
+        format: importFileFormat,
+        filename: importFileName,
+        verify: verifyFile,
+      });
+      setImportReport(report);
+      if (report.added > 0) {
+        await onSourcesChanged();
+      }
+      onToast(
+        `文件导入完成：新增 ${report.added}，跳过 ${report.skipped}，失败 ${report.failed}`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingFile(false);
     }
   };
 
@@ -309,6 +517,51 @@ export const ManageModal: React.FC<ManageModalProps> = ({
     }
   };
 
+  const handleSaveSyncSettings = async () => {
+    setErrorMsg('');
+    setSavingSyncSettings(true);
+    try {
+      const updated = await api.patchSettings({
+        sync_max_items: syncMaxItems,
+        sync_max_age_days: syncMaxAgeDays,
+        sync_blog_fulltext_mode: syncFulltextMode,
+        auto_sync_interval_min: autoSyncIntervalMin,
+        auto_sync_on_startup: autoSyncOnStartup,
+      });
+      onSettingsUpdated(updated);
+      onToast('已保存同步策略与定时设置');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSyncSettings(false);
+    }
+  };
+
+  const handleResetSyncSettings = async () => {
+    setErrorMsg('');
+    setSavingSyncSettings(true);
+    try {
+      const updated = await api.patchSettings({
+        sync_max_items: '10',
+        sync_max_age_days: '30',
+        sync_blog_fulltext_mode: 'smart',
+        auto_sync_interval_min: '0',
+        auto_sync_on_startup: false,
+      });
+      onSettingsUpdated(updated);
+      setSyncMaxItems('10');
+      setSyncMaxAgeDays('30');
+      setSyncFulltextMode('smart');
+      setAutoSyncIntervalMin('0');
+      setAutoSyncOnStartup(false);
+      onToast('已恢复默认同步策略');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSyncSettings(false);
+    }
+  };
+
   return (
     <div
       className="modal-mask"
@@ -337,6 +590,16 @@ export const ManageModal: React.FC<ManageModalProps> = ({
             }}
           >
             订阅源管理（{sources.length}）
+          </button>
+          <button
+            type="button"
+            className={`modal-tab ${tab === 'sync' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('sync');
+              setErrorMsg('');
+            }}
+          >
+            同步设置
           </button>
           <button
             type="button"
@@ -392,13 +655,22 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                 <span style={{ fontSize: 12, color: '#605e5c' }}>
                   编辑「办公别名」后失焦或回车自动保存，开启顶栏「办公别名」即可即时隐身：
                 </span>
-                <a
-                  className="btn"
-                  href={apiUrl('/api/opml')}
-                  download="lookbusy-reader-subscriptions.opml"
-                >
-                  导出博客 OPML
-                </a>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <a
+                    className="btn"
+                    href={apiUrl('/api/sources/export')}
+                    download="lookbusy-reader-sources.json"
+                  >
+                    导出 JSON
+                  </a>
+                  <a
+                    className="btn"
+                    href={apiUrl('/api/opml')}
+                    download="lookbusy-reader-subscriptions.opml"
+                  >
+                    导出博客 OPML
+                  </a>
+                </div>
               </div>
 
               <div style={{ overflowX: 'auto' }}>
@@ -410,106 +682,476 @@ export const ManageModal: React.FC<ManageModalProps> = ({
                       <th>办公别名（可编辑）</th>
                       <th style={{ width: 84 }}>策略</th>
                       <th style={{ width: 42 }}>启用</th>
-                      <th style={{ width: 34 }} />
+                      <th style={{ width: 64 }} />
                     </tr>
                   </thead>
                   <tbody>
-                    {sources.map((s) => (
-                      <tr key={s.id}>
-                        <td>
-                          <span className="tag-muted">{platformLabel(s.platform)}</span>
-                        </td>
-                        <td>
-                          <div style={{ fontWeight: 500, color: '#1f2329' }}>{s.name}</div>
-                          <div style={{ fontSize: 12, color: '#8f959e' }}>
-                            {s.handle || s.url || '—'}
-                            {s.last_error ? (
-                              <span style={{ color: '#b45309', marginLeft: 6 }}>
-                                ({s.last_error.slice(0, 24)})
-                              </span>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td>
-                          <input
-                            className="src-alias-in"
-                            value={aliasDrafts[s.id] ?? s.alias}
-                            onChange={(e) =>
-                              setAliasDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))
-                            }
-                            onBlur={() => commitAlias(s)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                            }}
-                          />
-                        </td>
-                        <td style={{ fontSize: 12, color: '#646a73', whiteSpace: 'nowrap' }}>
-                          {sourceStrategyText(s)}
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <input
-                            type="checkbox"
-                            checked={s.enabled}
-                            onChange={() => toggleEnabled(s)}
-                            aria-label={`启用 ${s.name}`}
-                          />
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            className="btn-danger-ghost"
-                            title="删除订阅源"
-                            onClick={() => removeSource(s)}
-                          >
-                            <IconTrash size="sm" />
-                          </button>
+                    {sources.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          style={{
+                            textAlign: 'center',
+                            padding: '18px 12px',
+                            color: 'var(--text-muted)',
+                            fontSize: 12.5,
+                          }}
+                        >
+                          当前暂无订阅源，可在下方粘贴链接、批量导入或上传 OPML / JSON 备份。
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      sources.map((s) => (
+                        <tr key={s.id}>
+                          <td>
+                            <span className="tag-muted">{platformLabel(s.platform)}</span>
+                          </td>
+                          <td>
+                            <div style={{ fontWeight: 500, color: '#1f2329' }}>{s.name}</div>
+                            <div style={{ fontSize: 12, color: '#8f959e' }}>
+                              {s.handle || s.url || '—'}
+                              {s.last_error ? (
+                                <span style={{ color: '#b45309', marginLeft: 6 }}>
+                                  ({s.last_error.slice(0, 24)})
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td>
+                            <input
+                              className="src-alias-in"
+                              value={aliasDrafts[s.id] ?? s.alias}
+                              onChange={(e) =>
+                                setAliasDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))
+                              }
+                              onBlur={() => commitAlias(s)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                              }}
+                            />
+                          </td>
+                          <td style={{ fontSize: 12, color: '#646a73', whiteSpace: 'nowrap' }}>
+                            {sourceStrategyText(s)}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              checked={s.enabled}
+                              onChange={() => toggleEnabled(s)}
+                              aria-label={`启用 ${s.name}`}
+                            />
+                          </td>
+                          <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                            <div className="src-row-actions">
+                              {onRefreshSingleSource &&
+                                s.enabled &&
+                                s.platform !== 'wechat' &&
+                                s.platform !== 'clip' && (
+                                  <button
+                                    type="button"
+                                    className="btn-icon-ghost"
+                                    title={
+                                      syncingNonWechat
+                                        ? '正在同步中（点击查看进度）'
+                                        : `立即刷新 ${s.name}`
+                                    }
+                                    aria-label={`刷新 ${s.name}`}
+                                    onClick={() => onRefreshSingleSource(s)}
+                                  >
+                                    <IconRefresh size="sm" />
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                className="btn-danger-ghost"
+                                title="删除订阅源"
+                                aria-label={`删除 ${s.name}`}
+                                onClick={() => setDeleteTarget(s)}
+                              >
+                                <IconTrash size="sm" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
 
-              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>新增订阅源</div>
-                <div className="form-grid">
+              <div className="src-add-box">
+                <div className="src-add-hdr">
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>新增订阅源</span>
+                  <div className="src-mode-tabs" role="tablist" aria-label="添加方式">
+                    {(
+                      [
+                        ['single', '单条添加'],
+                        ['batch', '批量粘贴'],
+                        ['file', '导入 OPML / JSON'],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="tab"
+                        aria-selected={addMode === mode}
+                        className={`src-mode-tab ${addMode === mode ? 'active' : ''}`}
+                        onClick={() => {
+                          setAddMode(mode);
+                          setErrorMsg('');
+                          setKeptFailedHint(false);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {addMode === 'single' ? (
+                  <>
+                    <div className="src-quick-row">
+                      <input
+                        className="input"
+                        placeholder="粘贴任意博客网址、RSS、X/Threads 主页、r/xxx 或公众号文章链接，回车即添加"
+                        value={quickInput}
+                        onChange={(e) => setQuickInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !adding) {
+                            e.preventDefault();
+                            void handleAddSource();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={handleAddSource}
+                        disabled={adding}
+                      >
+                        {adding ? '校验中…' : '添加'}
+                      </button>
+                    </div>
+
+                    <div className="src-detect-bar">
+                      <div className="src-detect-meta">
+                        {newPlatform !== 'auto' ? (
+                          <span className="status-pill is-info">
+                            手动指定：{platformLabel(newPlatform)}
+                          </span>
+                        ) : detectedInfo.platform ? (
+                          <span className="status-pill is-info">
+                            识别为：{detectedInfo.label}
+                          </span>
+                        ) : null}
+                        <span className="src-detect-text">{detectedInfo.detail}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="src-link-btn"
+                        onClick={() => setShowAdvanced((v) => !v)}
+                      >
+                        {showAdvanced ? '收起选项' : '更多选项'}
+                      </button>
+                    </div>
+
+                    {showAdvanced && (
+                      <div className="src-advanced-grid">
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <label>平台（默认自动识别）</label>
+                          <select
+                            className="select"
+                            value={newPlatform}
+                            onChange={(e) => setNewPlatform(e.target.value as Platform | 'auto')}
+                          >
+                            <option value="auto">自动识别（推荐）</option>
+                            <option value="blog">RSS / 独立博客</option>
+                            <option value="x">X 账号（Guest 模式）</option>
+                            <option value="threads">Threads 账号（免登）</option>
+                            <option value="reddit">Reddit 子版块（原生 RSS）</option>
+                            <option value="wechat">微信公众号（文章链接或 MP_WXS_*）</option>
+                          </select>
+                        </div>
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <label>显示名称（可选，留空自动抓取）</label>
+                          <input
+                            className="input"
+                            placeholder="如 某博客 / 某公众号"
+                            value={newName}
+                            onChange={(e) => setNewName(e.target.value)}
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <label>办公别名（可选）</label>
+                          <input
+                            className="input"
+                            placeholder="开启隐身模式时显示"
+                            value={newAlias}
+                            onChange={(e) => setNewAlias(e.target.value)}
+                          />
+                        </div>
+                        <label className="src-check-row">
+                          <input
+                            type="checkbox"
+                            checked={verifySingle}
+                            onChange={(e) => setVerifySingle(e.target.checked)}
+                          />
+                          添加前校验链接可达性
+                        </label>
+                      </div>
+                    )}
+                  </>
+                ) : addMode === 'batch' ? (
+                  <>
+                    <div className="src-hint-box">
+                      每行一条，支持空行与 <code>#</code> 注释，可混用以下格式：
+                      <br />
+                      <code>链接或 @handle</code> ·{' '}
+                      <code>链接或 @handle | 办公别名</code> ·{' '}
+                      <code>MP_WXS_* 或链接 | 显示名称 | 办公别名</code>
+                    </div>
+                    <textarea
+                      className="textarea src-batch-textarea"
+                      placeholder={`# 示例（每行一条）\nhttps://example.org/\n@example_handle | 行业动态周报\nMP_WXS_1234567890 | 示例公众号 | 技术简报`}
+                      value={batchText}
+                      onChange={(e) => setBatchText(e.target.value)}
+                    />
+                    {keptFailedHint && (
+                      <div className="src-kept-hint">
+                        已自动保留失败行在上方文本框中，修正后可直接再次点击「开始批量导入」。
+                      </div>
+                    )}
+                    <div className="src-action-row">
+                      <label className="src-check-row">
+                        <input
+                          type="checkbox"
+                          checked={verifyBatch}
+                          onChange={(e) => setVerifyBatch(e.target.checked)}
+                        />
+                        导入前校验链接可达性（博客 / Reddit / 公众号文章）
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={handleBatchImport}
+                        disabled={batching}
+                      >
+                        {batching ? '正在校验并导入…' : '开始批量导入'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="src-hint-box">
+                      支持标准 RSS <strong>.opml / .xml</strong>（仅博客，与「导出博客 OPML」互通）或{' '}
+                      <strong>.json</strong> 完整备份（保留公众号 / X / 博客与全部办公别名）。
+                    </div>
+                    <div className="src-file-row">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".opml,.xml,.json"
+                        style={{ display: 'none' }}
+                        onChange={handleSelectImportFile}
+                      />
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        选择 OPML / JSON 文件
+                      </button>
+                      <span className="src-file-meta">
+                        {importFileName
+                          ? `${importFileName}（${Math.max(1, Math.round(importFileSize / 1024))} KB · ${importFileFormat.toUpperCase()}）`
+                          : '尚未选择文件'}
+                      </span>
+                    </div>
+                    <div className="src-action-row">
+                      <label className="src-check-row">
+                        <input
+                          type="checkbox"
+                          checked={verifyFile}
+                          onChange={(e) => setVerifyFile(e.target.checked)}
+                        />
+                        导入前校验链接可达性（JSON 备份默认关闭以秒级恢复）
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={handleImportFile}
+                        disabled={importingFile || !importFileContent}
+                      >
+                        {importingFile ? '导入中…' : '开始导入'}
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {importReport && (addMode === 'batch' || addMode === 'file') && (
+                  <div className="import-report">
+                    <div className="import-report-summary">
+                      <span>共 {importReport.total} 条</span>
+                      <span className="status-pill is-added">新增 {importReport.added}</span>
+                      <span className="status-pill is-skipped">跳过 {importReport.skipped}</span>
+                      <span className="status-pill is-failed">失败 {importReport.failed}</span>
+                    </div>
+                    <div className="import-report-list scroll-y">
+                      {importReport.items.map((item, idx) => (
+                        <div className="import-report-item" key={`${item.line}-${idx}`}>
+                          <span className="import-report-line">#{item.line}</span>
+                          <span
+                            className={`status-pill ${
+                              item.status === 'added'
+                                ? 'is-added'
+                                : item.status === 'skipped'
+                                  ? 'is-skipped'
+                                  : 'is-failed'
+                            }`}
+                          >
+                            {item.status === 'added'
+                              ? '已新增'
+                              : item.status === 'skipped'
+                                ? '已跳过'
+                                : '失败'}
+                          </span>
+                          <span className="import-report-name" title={item.raw}>
+                            {item.name || item.raw}
+                          </span>
+                          <span className="import-report-reason">
+                            {item.reason}
+                            {item.warning ? `（${item.warning}）` : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : tab === 'sync' ? (
+            <>
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 6,
+                  background: '#f5f7fa',
+                  border: '1px solid #e2e6ed',
+                  fontSize: 12,
+                  color: '#4e5969',
+                  marginBottom: 14,
+                  lineHeight: 1.6,
+                }}
+              >
+                以下拉取策略与定时刷新仅作用于 <strong>独立博客 / X / Threads / Reddit</strong>。
+                微信公众号严格保持手动按需触发，不会参与后台自动轮询。
+              </div>
+
+              <div className="form-grid">
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label>单源拉取上限</label>
                   <select
                     className="select"
-                    value={newPlatform}
-                    onChange={(e) => setNewPlatform(e.target.value as Platform)}
+                    value={syncMaxItems}
+                    onChange={(e) => setSyncMaxItems(e.target.value)}
                   >
-                    <option value="blog">RSS / 独立博客（自动发现 Feed）</option>
-                    <option value="x">X 账号（Guest 模式）</option>
-                    <option value="threads">Threads 账号（免登）</option>
-                    <option value="reddit">Reddit 子版块（原生 RSS）</option>
-                    <option value="wechat">微信公众号（粘贴任意文章链接或 MP_WXS_*）</option>
+                    <option value="5">每次最多 5 条（最快）</option>
+                    <option value="10">每次最多 10 条（推荐）</option>
+                    <option value="15">每次最多 15 条</option>
+                    <option value="30">每次最多 30 条</option>
                   </select>
-                  <input
-                    className="input"
-                    placeholder="名称或 @handle（可选）"
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                  />
-                  <input
-                    className="input"
-                    placeholder="博客网址 / RSS / 主页 / 公众号文章链接"
-                    value={newUrl}
-                    onChange={(e) => setNewUrl(e.target.value)}
-                  />
-                  <input
-                    className="input"
-                    placeholder="办公别名（可选）"
-                    value={newAlias}
-                    onChange={(e) => setNewAlias(e.target.value)}
-                  />
                 </div>
+
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label>时间窗口（过滤旧文章）</label>
+                  <select
+                    className="select"
+                    value={syncMaxAgeDays}
+                    onChange={(e) => setSyncMaxAgeDays(e.target.value)}
+                  >
+                    <option value="7">近 7 天</option>
+                    <option value="14">近 14 天</option>
+                    <option value="30">近 30 天（推荐）</option>
+                    <option value="90">近 90 天</option>
+                    <option value="0">不限时间</option>
+                  </select>
+                </div>
+
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label>博客正文策略</label>
+                  <select
+                    className="select"
+                    value={syncFulltextMode}
+                    onChange={(e) =>
+                      setSyncFulltextMode(e.target.value as BlogFulltextMode)
+                    }
+                  >
+                    <option value="rss_only">仅 RSS 摘要（极速）</option>
+                    <option value="smart">智能补全（摘要 &lt; 400 字回源）</option>
+                    <option value="always">强制抓全文</option>
+                  </select>
+                </div>
+
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label>自动刷新周期（仅博客/X）</label>
+                  <select
+                    className="select"
+                    value={autoSyncIntervalMin}
+                    onChange={(e) => setAutoSyncIntervalMin(e.target.value)}
+                  >
+                    <option value="0">仅手动刷新（推荐）</option>
+                    <option value="30">每 30 分钟</option>
+                    <option value="60">每 1 小时</option>
+                    <option value="180">每 3 小时</option>
+                    <option value="360">每 6 小时</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ marginTop: 14 }}>
+                <label className="src-check-row">
+                  <input
+                    type="checkbox"
+                    checked={autoSyncOnStartup}
+                    onChange={(e) => setAutoSyncOnStartup(e.target.checked)}
+                  />
+                  启动应用时在后台自动刷新一次博客/X（静默执行，不弹出遮挡窗口）
+                </label>
+              </div>
+
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: '9px 12px',
+                  borderRadius: 6,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  fontSize: 12,
+                  color: '#64748b',
+                  lineHeight: 1.65,
+                }}
+              >
+                底层加速已默认启用：非公众号源 <strong>4 路并发拉取</strong>、博客{' '}
+                <strong>ETag / Last-Modified 304 跳过</strong>、X{' '}
+                <strong>Query ID 6 小时缓存</strong>，并支持在「订阅源管理」列表中点击单源刷新按钮按需刷新单个来源。
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, marginTop: 16, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={handleAddSource}
-                  disabled={adding}
+                  onClick={handleSaveSyncSettings}
+                  disabled={savingSyncSettings}
                 >
-                  {adding ? '添加中…' : '添加到列表'}
+                  {savingSyncSettings ? '保存中…' : '保存同步设置'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleResetSyncSettings}
+                  disabled={savingSyncSettings}
+                >
+                  恢复默认
                 </button>
               </div>
             </>
@@ -808,6 +1450,74 @@ export const ManageModal: React.FC<ManageModalProps> = ({
           </button>
         </div>
       </div>
+
+      {deleteTarget && (
+        <div
+          className="modal-mask confirm-mask"
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除订阅源"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleting) setDeleteTarget(null);
+          }}
+        >
+          <div className="modal-card" style={{ maxWidth: 420 }}>
+            <div className="modal-hdr">
+              <span className="modal-title">确认删除订阅源</span>
+              <button
+                className="modal-close"
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                aria-label="取消"
+              >
+                <IconClose />
+              </button>
+            </div>
+            <div
+              className="modal-body"
+              style={{ fontSize: 13, lineHeight: 1.65, color: '#334155' }}
+            >
+              <p style={{ margin: '0 0 8px' }}>
+                确定要移除订阅源{' '}
+                <strong style={{ color: '#0f172a' }}>{deleteTarget.name}</strong>{' '}
+                <span className="tag-muted" style={{ marginLeft: 4 }}>
+                  {platformLabel(deleteTarget.platform)}
+                </span>{' '}
+                吗？
+              </p>
+              {deleteTarget.article_count > 0 ? (
+                <div className="confirm-note">
+                  该订阅源下缓存的 <strong>{deleteTarget.article_count}</strong>{' '}
+                  篇本地文章（含已读与标星状态）也将一并清除，且无法撤销。
+                </div>
+              ) : (
+                <p style={{ margin: 0, color: '#64748b', fontSize: 12.5 }}>
+                  该订阅源目前没有本地缓存文章；移除后可随时重新添加。
+                </p>
+              )}
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-subtle"
+                disabled={deleting}
+                onClick={() => void confirmDeleteSource()}
+              >
+                {deleting ? '删除中…' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

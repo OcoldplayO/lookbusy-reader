@@ -80,6 +80,7 @@ const MailSkin: React.FC<SkinProps> = ({
   search,
   aliasMode,
   syncingNonWechat,
+  syncProgressText,
   rssSyncText,
   wxSyncText,
   availableSkins,
@@ -211,13 +212,18 @@ const MailSkin: React.FC<SkinProps> = ({
         <div className="ol-top-actions">
           <button
             type="button"
-            className="ol-top-btn"
-            title="刷新博客与 X"
+            className={`ol-top-btn ${syncingNonWechat ? 'sync-active' : ''}`}
+            title={
+              syncingNonWechat
+                ? `同步进行中（${syncProgressText || '刷新中…'}），点击查看进度详情`
+                : '刷新博客与 X'
+            }
             onClick={onSyncNonWechat}
-            disabled={syncingNonWechat}
           >
             <IconRefresh size="sm" className={syncingNonWechat ? 'spin' : ''} />
-            <span className="lbl">{syncingNonWechat ? '刷新中…' : '刷新博客/X'}</span>
+            <span className="lbl">
+              {syncingNonWechat ? syncProgressText || '刷新中…' : '刷新博客/X'}
+            </span>
           </button>
           <button
             type="button"

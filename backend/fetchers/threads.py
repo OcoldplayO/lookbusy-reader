@@ -8,7 +8,12 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from backend.config import format_timestamp, make_http_client
-from backend.fetchers.base import FetchedArticle, build_article, derive_short_title
+from backend.fetchers.base import (
+    FetchedArticle,
+    build_article,
+    derive_short_title,
+    is_article_within_age,
+)
 
 THREADS_BASE = "https://www.threads.com"
 
@@ -49,7 +54,12 @@ def _extract_images(post: dict[str, Any]) -> list[str]:
     return urls
 
 
-def fetch_threads_source(source: dict[str, Any]) -> list[FetchedArticle]:
+def fetch_threads_source(
+    source: dict[str, Any],
+    max_items: int = 15,
+    *,
+    max_age_days: int = 0,
+) -> list[FetchedArticle]:
     cfg = source.get("config") or {}
     user = str(cfg.get("username") or source.get("handle") or source.get("name") or "").lstrip("@").strip()
     if not user:
@@ -85,6 +95,7 @@ def fetch_threads_source(source: dict[str, Any]) -> list[FetchedArticle]:
     if not raw_items:
         raise RuntimeError(f"Threads @{user} 未解析到 thread_items（可能遇登录墙或无公开贴）")
 
+    limit = max(1, int(max_items or 15))
     items: list[FetchedArticle] = []
     seen: set[str] = set()
     for entry in raw_items:
@@ -96,6 +107,9 @@ def fetch_threads_source(source: dict[str, Any]) -> list[FetchedArticle]:
         if not code or code in seen:
             continue
         seen.add(code)
+        published_at = format_timestamp(post.get("taken_at"))
+        if not is_article_within_age(published_at, max_age_days):
+            continue
         caption = ((post.get("caption") or {}).get("text")) or ""
         images = _extract_images(post)
         items.append(
@@ -106,7 +120,9 @@ def fetch_threads_source(source: dict[str, Any]) -> list[FetchedArticle]:
                 external_id=code,
                 content_text=caption,
                 images=images,
-                published_at=format_timestamp(post.get("taken_at")),
+                published_at=published_at,
             )
         )
+        if len(items) >= limit:
+            break
     return items

@@ -20,6 +20,7 @@ LEGACY_SKIN_MAP: dict[str, str] = {
 VALID_BUILTIN_SKINS: tuple[str, ...] = ("mail", "docs", "writer")
 ALLOWED_OVERRIDE_FIELDS: tuple[str, ...] = ("app_title", "boss_title", "icon_path")
 VALID_CLOSE_BEHAVIORS: tuple[str, ...] = ("ask", "tray", "exit")
+VALID_BLOG_FULLTEXT_MODES: tuple[str, ...] = ("rss_only", "smart", "always")
 DEFAULT_SHORTCUT_NAME = "办公助手"
 _ILLEGAL_WIN_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
 
@@ -27,6 +28,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "active_skin": "mail",
     "alias_mode": "false",
     "auto_sync_on_startup": "false",
+    "sync_max_items": "10",
+    "sync_max_age_days": "30",
+    "sync_blog_fulltext_mode": "smart",
+    "auto_sync_interval_min": "0",
     "skin_overrides": "{}",
     "sync_desktop_shortcut": "true",
     "desktop_shortcut_name": DEFAULT_SHORTCUT_NAME,
@@ -34,6 +39,57 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "last_non_wechat_sync": "",
     "last_wechat_sync": "",
 }
+
+
+def normalize_sync_max_items(raw: Any) -> str:
+    """Validate per-source fetch limit (1..100)."""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("sync_max_items 必须是 1 到 100 之间的整数")
+    try:
+        val = int(str(raw).strip())
+    except (ValueError, TypeError) as exc:
+        raise ValueError("sync_max_items 必须是 1 到 100 之间的整数") from exc
+    if val < 1 or val > 100:
+        raise ValueError("sync_max_items 必须是 1 到 100 之间的整数")
+    return str(val)
+
+
+def normalize_sync_max_age_days(raw: Any) -> str:
+    """Validate article time window in days (0..3650, 0 means unlimited)."""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("sync_max_age_days 必须是 0 到 3650 之间的整数（0 表示不限）")
+    try:
+        val = int(str(raw).strip())
+    except (ValueError, TypeError) as exc:
+        raise ValueError("sync_max_age_days 必须是 0 到 3650 之间的整数（0 表示不限）") from exc
+    if val < 0 or val > 3650:
+        raise ValueError("sync_max_age_days 必须是 0 到 3650 之间的整数（0 表示不限）")
+    return str(val)
+
+
+def normalize_blog_fulltext_mode(raw: Any) -> str:
+    """Validate blog full-text extraction strategy."""
+    cleaned = str(raw or "").strip().lower()
+    if cleaned not in VALID_BLOG_FULLTEXT_MODES:
+        raise ValueError(
+            f"sync_blog_fulltext_mode 必须是 {', '.join(VALID_BLOG_FULLTEXT_MODES)} 之一"
+        )
+    return cleaned
+
+
+def normalize_auto_sync_interval(raw: Any) -> str:
+    """Validate non-WeChat auto-sync interval in minutes (0 or 5..1440)."""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("auto_sync_interval_min 必须是 0（仅手动）或 5 到 1440 之间的分钟数")
+    try:
+        val = int(str(raw).strip())
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            "auto_sync_interval_min 必须是 0（仅手动）或 5 到 1440 之间的分钟数"
+        ) from exc
+    if val != 0 and (val < 5 or val > 1440):
+        raise ValueError("auto_sync_interval_min 必须是 0（仅手动）或 5 到 1440 之间的分钟数")
+    return str(val)
 
 
 def normalize_shortcut_name(raw: str | None) -> str:
@@ -361,6 +417,16 @@ def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
         if r["key"] != "seeded_v1":
             out[r["key"]] = r["value"]
     out["active_skin"] = normalize_skin_id(out.get("active_skin"))
+    for key, validator in (
+        ("sync_max_items", normalize_sync_max_items),
+        ("sync_max_age_days", normalize_sync_max_age_days),
+        ("sync_blog_fulltext_mode", normalize_blog_fulltext_mode),
+        ("auto_sync_interval_min", normalize_auto_sync_interval),
+    ):
+        try:
+            out[key] = validator(out.get(key))
+        except ValueError:
+            out[key] = DEFAULT_SETTINGS[key]
     try:
         overrides = normalize_skin_overrides(out.get("skin_overrides"))
         out["skin_overrides"] = json.dumps(overrides, ensure_ascii=False, separators=(",", ":"))

@@ -1,11 +1,14 @@
 import type {
   Article,
+  BlogFulltextMode,
   BootstrapData,
   Platform,
   Settings,
   SkinOverride,
   Source,
+  SourceImportReport,
   SyncResponse,
+  SyncTaskStatus,
   WeChatStatus,
 } from './types';
 
@@ -71,13 +74,31 @@ export const api = {
     }),
 
   createSource: (body: {
-    platform: Platform;
+    platform?: Platform | 'auto';
     name?: string;
     alias?: string;
     url?: string;
     handle?: string;
+    verify?: boolean;
   }) =>
     request<Source>('/api/sources', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  batchCreateSources: (body: { text: string; verify?: boolean }) =>
+    request<SourceImportReport>('/api/sources/batch', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  importSources: (body: {
+    content: string;
+    format?: 'auto' | 'opml' | 'json';
+    filename?: string;
+    verify?: boolean;
+  }) =>
+    request<SourceImportReport>('/api/sources/import', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -97,10 +118,27 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  sync: (scope: string) =>
+  sync: (scope: string, sourceIds?: string[]) =>
     request<SyncResponse>('/api/sync', {
       method: 'POST',
-      body: JSON.stringify({ scope }),
+      body: JSON.stringify(
+        sourceIds && sourceIds.length > 0 ? { scope, source_ids: sourceIds } : { scope },
+      ),
+    }),
+
+  startSync: (scope: string, sourceIds?: string[]) =>
+    request<SyncTaskStatus>('/api/sync/start', {
+      method: 'POST',
+      body: JSON.stringify(
+        sourceIds && sourceIds.length > 0 ? { scope, source_ids: sourceIds } : { scope },
+      ),
+    }),
+
+  getSyncStatus: () => request<SyncTaskStatus>('/api/sync/status'),
+
+  cancelSync: () =>
+    request<SyncTaskStatus>('/api/sync/cancel', {
+      method: 'POST',
     }),
 
   wechatStatus: () => request<WeChatStatus>('/api/wechat/status'),
@@ -137,6 +175,11 @@ export const api = {
     body: Partial<{
       active_skin: string;
       alias_mode: string | boolean;
+      auto_sync_on_startup: string | boolean;
+      sync_max_items: string | number;
+      sync_max_age_days: string | number;
+      sync_blog_fulltext_mode: BlogFulltextMode;
+      auto_sync_interval_min: string | number;
       skin_overrides: string | Record<string, SkinOverride>;
       sync_desktop_shortcut: string | boolean;
       desktop_shortcut_name: string;

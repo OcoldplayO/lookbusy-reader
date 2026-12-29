@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, apiUrl } from './api';
 import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { ManageModal } from './components/ManageModal';
+import { SyncProgressModal } from './components/SyncProgressModal';
 import { WeChatSyncModal } from './components/WeChatSyncModal';
 import {
   executeCloseAction,
@@ -13,7 +14,14 @@ import {
 } from './desktop';
 import { useKeyboardNav } from './hooks/useKeyboardNav';
 import { SKINS, getSkin, normalizeSkinId } from './skins';
-import type { Article, CloseBehavior, Settings, SkinOverride, Source } from './types';
+import type {
+  Article,
+  CloseBehavior,
+  Settings,
+  SkinOverride,
+  Source,
+  SyncTaskStatus,
+} from './types';
 import { formatRelativeSync } from './utils/format';
 
 function parseSkinOverrides(raw?: string): Record<string, SkinOverride> {
@@ -34,6 +42,10 @@ export const App: React.FC = () => {
     active_skin: normalizeSkinId(localStorage.getItem('wf_skin') || 'mail'),
     alias_mode: localStorage.getItem('wf_alias') || 'false',
     auto_sync_on_startup: 'false',
+    sync_max_items: '10',
+    sync_max_age_days: '30',
+    sync_blog_fulltext_mode: 'smart',
+    auto_sync_interval_min: '0',
     skin_overrides: '{}',
     sync_desktop_shortcut: 'true',
     desktop_shortcut_name: '办公助手',
@@ -46,23 +58,45 @@ export const App: React.FC = () => {
   const [bossKey, setBossKey] = useState(false);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [mobileReading, setMobileReading] = useState(false);
-  const [syncingNonWechat, setSyncingNonWechat] = useState(false);
+  const [syncTask, setSyncTask] = useState<SyncTaskStatus | null>(null);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [wechatModalOpen, setWechatModalOpen] = useState(false);
   const [manageModal, setManageModal] = useState<{
     open: boolean;
-    tab: 'sources' | 'clip' | 'appearance';
+    tab: 'sources' | 'sync' | 'clip' | 'appearance';
   }>({
     open: false,
     tab: 'sources',
   });
   const [toastMsg, setToastMsg] = useState('');
+  const [dataLoaded, setDataLoaded] = useState(false);
   const toastTimer = useRef<number | null>(null);
   const visibleIdsRef = useRef<string[]>([]);
+  const syncModalOpenRef = useRef(false);
+  const lastAddedSeenRef = useRef(0);
+  const startupSyncedRef = useRef(false);
+  const wasRunningRef = useRef(false);
+  const sourcesRef = useRef<Source[]>([]);
+  const syncRunningRef = useRef(false);
 
-  const showToast = useCallback((msg: string) => {
+  const syncingNonWechat = Boolean(syncTask?.running);
+
+  useEffect(() => {
+    syncModalOpenRef.current = syncModalOpen;
+  }, [syncModalOpen]);
+
+  useEffect(() => {
+    sourcesRef.current = sources;
+  }, [sources]);
+
+  useEffect(() => {
+    syncRunningRef.current = Boolean(syncTask?.running);
+  }, [syncTask?.running]);
+
+  const showToast = useCallback((msg: string, durationMs = 2400) => {
     setToastMsg(msg);
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMsg(''), 2400);
+    toastTimer.current = window.setTimeout(() => setToastMsg(''), durationMs);
   }, []);
 
   const loadData = useCallback(async (keepSelected = true) => {
@@ -80,9 +114,21 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadData(false).catch((err) => {
-      showToast(`加载数据失败: ${err instanceof Error ? err.message : String(err)}`);
-    });
+    loadData(false)
+      .then(() => setDataLoaded(true))
+      .catch((err) => {
+        showToast(`加载数据失败: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    api
+      .getSyncStatus()
+      .then((st) => {
+        if (st?.running) {
+          wasRunningRef.current = true;
+          lastAddedSeenRef.current = st.added_total || 0;
+          setSyncTask(st);
+        }
+      })
+      .catch(() => {});
   }, [loadData, showToast]);
 
   const activeSkin = useMemo(
@@ -269,23 +315,162 @@ export const App: React.FC = () => {
     [showToast],
   );
 
-  const handleSyncNonWechat = useCallback(async () => {
-    setSyncingNonWechat(true);
-    try {
-      const res = await api.sync('non_wechat');
-      if (res.busy) {
-        showToast(res.error || '正在同步中');
+  const startNonWechatSync = useCallback(
+    async (opts?: { scope?: string; sourceIds?: string[]; openModal?: boolean }) => {
+      const openModal = opts?.openModal !== false;
+      const scope = opts?.scope || 'non_wechat';
+      const sourceIds = opts?.sourceIds;
+
+      if (syncRunningRef.current) {
+        if (openModal) setSyncModalOpen(true);
         return;
       }
-      await loadData(true);
-      const okCount = res.results.filter((r) => r.ok).length;
-      showToast(`博客/X 刷新完成：${okCount}/${res.results.length} 成功，新增 ${res.added_total} 条`);
-    } catch (err) {
-      showToast(`刷新失败: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSyncingNonWechat(false);
+
+      try {
+        const res = await api.startSync(scope, sourceIds);
+        if (res.busy) {
+          setSyncTask(res);
+          if (openModal) setSyncModalOpen(true);
+          else showToast(res.error || '正在同步中');
+          return;
+        }
+        if (res.ok === false && !res.running) {
+          showToast(`刷新失败: ${res.error || '启动同步失败'}`);
+          return;
+        }
+        wasRunningRef.current = Boolean(res.running);
+        lastAddedSeenRef.current = res.added_total || 0;
+        setSyncTask(res);
+        if (openModal) setSyncModalOpen(true);
+        if (!res.running) {
+          await loadData(true);
+        }
+      } catch (err) {
+        if (openModal) {
+          showToast(`刷新失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    },
+    [loadData, showToast],
+  );
+
+  const handleSyncNonWechat = useCallback(() => {
+    if (syncRunningRef.current) {
+      setSyncModalOpen(true);
+      return;
     }
-  }, [loadData, showToast]);
+    void startNonWechatSync({ scope: 'non_wechat', openModal: true });
+  }, [startNonWechatSync]);
+
+  const handleCancelSync = useCallback(async () => {
+    try {
+      const st = await api.cancelSync();
+      setSyncTask(st);
+    } catch (err) {
+      showToast(`取消失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [showToast]);
+
+  const handleRetryFailedSources = useCallback(
+    (failedIds: string[]) => {
+      if (!failedIds.length) return;
+      void startNonWechatSync({
+        scope: 'non_wechat',
+        sourceIds: failedIds,
+        openModal: true,
+      });
+    },
+    [startNonWechatSync],
+  );
+
+  const handleRefreshSingleSource = useCallback(
+    (src: Source) => {
+      setManageModal((prev) => ({ ...prev, open: false }));
+      void startNonWechatSync({ scope: `source:${src.id}`, openModal: true });
+    },
+    [startNonWechatSync],
+  );
+
+  // Poll backend task progress while sync is running
+  useEffect(() => {
+    if (!syncTask?.running) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.getSyncStatus();
+        if (!active) return;
+        setSyncTask(st);
+
+        if ((st.added_total || 0) > lastAddedSeenRef.current) {
+          lastAddedSeenRef.current = st.added_total || 0;
+          loadData(true).catch(() => {});
+        }
+
+        if (!st.running && wasRunningRef.current) {
+          wasRunningRef.current = false;
+          await loadData(true).catch(() => {});
+          if (!syncModalOpenRef.current) {
+            const okTotal = (st.ok_count || 0) + (st.skipped_count || 0);
+            if (st.status === 'cancelled') {
+              showToast(
+                `同步已取消：已完成 ${okTotal}/${st.total}，新增 ${st.added_total} 条`,
+                4200,
+              );
+            } else if (st.failed_count > 0) {
+              showToast(
+                `同步完成：${okTotal}/${st.total} 成功，${st.failed_count} 个失败，新增 ${st.added_total} 条`,
+                4200,
+              );
+            } else {
+              showToast(
+                `同步完成：${okTotal}/${st.total} 成功，新增 ${st.added_total} 条`,
+                4200,
+              );
+            }
+          }
+        }
+      } catch {
+        // Ignore transient poll errors while backend completes
+      }
+    }, 350);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [syncTask?.running, loadData, showToast]);
+
+  // One-shot quiet auto-sync on startup (strictly non-WeChat only)
+  useEffect(() => {
+    if (!dataLoaded || startupSyncedRef.current) return;
+    startupSyncedRef.current = true;
+    if (settings.auto_sync_on_startup !== 'true') return;
+    const hasNonWechat = sourcesRef.current.some(
+      (s) => s.enabled && s.platform !== 'wechat' && s.platform !== 'clip',
+    );
+    if (!hasNonWechat) return;
+    const timer = window.setTimeout(() => {
+      if (!syncRunningRef.current) {
+        void startNonWechatSync({ scope: 'non_wechat', openModal: false });
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [dataLoaded, settings.auto_sync_on_startup, startNonWechatSync]);
+
+  // Periodic quiet auto-sync timer (strictly non-WeChat only; never polls WeChat)
+  useEffect(() => {
+    const intervalMin = Number(settings.auto_sync_interval_min || '0');
+    if (!Number.isFinite(intervalMin) || intervalMin < 5) return;
+    const timer = window.setInterval(() => {
+      if (syncRunningRef.current) return;
+      const hasNonWechat = sourcesRef.current.some(
+        (s) => s.enabled && s.platform !== 'wechat' && s.platform !== 'clip',
+      );
+      if (!hasNonWechat) return;
+      void startNonWechatSync({ scope: 'non_wechat', openModal: false });
+    }, intervalMin * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [settings.auto_sync_interval_min, startNonWechatSync]);
 
   const handleToggleAlias = useCallback(() => {
     const nextVal = aliasMode ? 'false' : 'true';
@@ -362,7 +547,7 @@ export const App: React.FC = () => {
     [activeSkin.meta.id, showToast],
   );
 
-  const modalOpen = wechatModalOpen || manageModal.open || closeConfirmOpen;
+  const modalOpen = wechatModalOpen || manageModal.open || closeConfirmOpen || syncModalOpen;
 
   useKeyboardNav({
     bossKey,
@@ -370,6 +555,10 @@ export const App: React.FC = () => {
     onEscape: () => {
       if (closeConfirmOpen) {
         setCloseConfirmOpen(false);
+        return;
+      }
+      if (syncModalOpen) {
+        setSyncModalOpen(false);
         return;
       }
       if (wechatModalOpen) {
@@ -410,6 +599,11 @@ export const App: React.FC = () => {
   );
   const rssSyncText = formatRelativeSync(settings.last_non_wechat_sync, '待首次刷新');
   const wxSyncText = formatRelativeSync(settings.last_wechat_sync, '尚未手动同步');
+  const syncProgressText = syncTask?.running
+    ? syncTask.total > 0
+      ? `刷新 ${syncTask.completed}/${syncTask.total}…`
+      : '刷新中…'
+    : undefined;
 
   return (
     <div className="wf-shell">
@@ -422,6 +616,7 @@ export const App: React.FC = () => {
         search={search}
         aliasMode={aliasMode}
         syncingNonWechat={syncingNonWechat}
+        syncProgressText={syncProgressText}
         rssSyncText={rssSyncText}
         wxSyncText={wxSyncText}
         availableSkins={SKINS.map((s) => s.meta)}
@@ -456,6 +651,15 @@ export const App: React.FC = () => {
         onToast={showToast}
       />
 
+      <SyncProgressModal
+        open={syncModalOpen}
+        task={syncTask}
+        aliasMode={aliasMode}
+        onClose={() => setSyncModalOpen(false)}
+        onCancel={handleCancelSync}
+        onRetryFailed={handleRetryFailedSources}
+      />
+
       <ManageModal
         open={manageModal.open}
         initialTab={manageModal.tab}
@@ -463,6 +667,8 @@ export const App: React.FC = () => {
         settings={settings}
         activeSkinId={activeSkin.meta.id}
         availableSkins={SKINS.map((s) => s.meta)}
+        syncingNonWechat={syncingNonWechat}
+        onRefreshSingleSource={handleRefreshSingleSource}
         onSettingsUpdated={(next) => {
           setSettings({
             ...next,

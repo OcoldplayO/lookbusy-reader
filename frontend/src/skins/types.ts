@@ -18,6 +18,7 @@ export interface SkinProps {
   search: string;
   aliasMode: boolean;
   syncingNonWechat: boolean;
+  syncProgressText?: string;
   rssSyncText: string;
   wxSyncText: string;
   availableSkins: SkinMeta[];
@@ -32,7 +33,7 @@ export interface SkinProps {
   onSearchChange: (value: string) => void;
   onSyncNonWechat: () => void;
   onOpenWeChatModal: () => void;
-  onOpenManageModal: (tab: 'sources' | 'clip') => void;
+  onOpenManageModal: (tab: 'sources' | 'sync' | 'clip' | 'appearance') => void;
   onToggleAlias: () => void;
   onSwitchSkin: (skinId: string) => void;
   onToggleBossKey: () => void;

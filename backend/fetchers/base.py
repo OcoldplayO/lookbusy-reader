@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin
 
@@ -91,6 +92,57 @@ class FetchedArticle:
 
 def canonical_article_id(url: str) -> str:
     return "art_" + hashlib.sha1(url.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def is_article_within_age(
+    published_at: str,
+    max_age_days: int,
+    now: datetime | None = None,
+) -> bool:
+    """Return True if published_at is within the last max_age_days days.
+
+    Fail-open (returns True) when max_age_days <= 0, published_at is empty,
+    or the date string cannot be parsed, so dateless entries are not dropped.
+    """
+    if max_age_days <= 0:
+        return True
+    raw = (published_at or "").strip()
+    if not raw:
+        return True
+
+    parsed: datetime | None = None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            parsed = datetime.strptime(raw, fmt)
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        try:
+            iso_val = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            dt = datetime.fromisoformat(iso_val)
+            if dt.tzinfo is not None:
+                parsed = dt.astimezone().replace(tzinfo=None)
+            else:
+                parsed = dt
+        except ValueError:
+            return True
+
+    ref = now if now is not None else datetime.now()
+    if ref.tzinfo is not None:
+        ref = ref.astimezone().replace(tzinfo=None)
+    return parsed >= ref - timedelta(days=max_age_days)
+
+
+def filter_articles_by_age(
+    items: list[FetchedArticle],
+    max_age_days: int,
+) -> list[FetchedArticle]:
+    """Filter fetched articles by max_age_days (0 disables filtering)."""
+    if max_age_days <= 0:
+        return items
+    ref = datetime.now()
+    return [it for it in items if is_article_within_age(it.published_at, max_age_days, now=ref)]
 
 
 def count_words(text: str) -> int:

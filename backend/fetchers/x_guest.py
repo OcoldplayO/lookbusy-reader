@@ -4,11 +4,40 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import threading
+import time
 from datetime import datetime
 from typing import Any
 
 from backend.config import make_http_client
-from backend.fetchers.base import FetchedArticle, build_article, derive_short_title
+from backend.fetchers.base import (
+    FetchedArticle,
+    build_article,
+    derive_short_title,
+    filter_articles_by_age,
+)
+
+_CACHE_LOCK = threading.Lock()
+_CACHED_QUERY_IDS: dict[str, str] | None = None
+_CACHED_QUERY_IDS_AT: float = 0.0
+_CACHED_QUERY_IDS_TTL: float = 6 * 3600.0
+_QUERY_IDS_TTL = 6 * 3600.0
+_QUERY_IDS_FAIL_BACKOFF = 600.0
+_CACHED_GUEST_TOKEN: str | None = None
+_CACHED_GUEST_TOKEN_AT: float = 0.0
+_GUEST_TOKEN_TTL = 1200.0
+
+
+def clear_x_guest_cache() -> None:
+    """Clear in-process X GraphQL query ID and guest token caches."""
+    global _CACHED_QUERY_IDS, _CACHED_QUERY_IDS_AT, _CACHED_QUERY_IDS_TTL
+    global _CACHED_GUEST_TOKEN, _CACHED_GUEST_TOKEN_AT
+    with _CACHE_LOCK:
+        _CACHED_QUERY_IDS = None
+        _CACHED_QUERY_IDS_AT = 0.0
+        _CACHED_QUERY_IDS_TTL = _QUERY_IDS_TTL
+        _CACHED_GUEST_TOKEN = None
+        _CACHED_GUEST_TOKEN_AT = 0.0
 
 API_BASE = "https://api.x.com"
 WEB_BEARER = (
@@ -183,10 +212,9 @@ def _parse_timeline(payload: dict[str, Any], default_user: str) -> list[FetchedA
 
 
 class XGuestClient:
-    """Reusable X Guest Mode client sharing query IDs and guest token across a sync batch."""
+    """Thread-safe X Guest Mode client sharing TTL-cached query IDs and guest token."""
 
     def __init__(self) -> None:
-        self._client = make_http_client(use_proxy=True, timeout=25.0)
         self._query_ids: dict[str, str] | None = None
         self._guest_token: str | None = None
 
@@ -194,93 +222,137 @@ class XGuestClient:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self._client.close()
+        return None
 
-    def _ensure_ready(self) -> tuple[dict[str, str], dict[str, str]]:
-        if self._query_ids is None:
-            ids = dict(FALLBACK_IDS)
-            try:
-                resp = self._client.get(GQL_IDS_URL, timeout=10.0)
-                if resp.status_code == 200:
-                    gql = (resp.json() or {}).get("graphql") or {}
-                    for op in list(ids.keys()):
-                        qid = (gql.get(op) or {}).get("queryId")
-                        if qid:
-                            ids[op] = qid
-            except Exception:
-                pass
-            self._query_ids = ids
+    def _ensure_ready(self, *, force_token_refresh: bool = False) -> tuple[dict[str, str], dict[str, str]]:
+        global _CACHED_QUERY_IDS, _CACHED_QUERY_IDS_AT, _CACHED_QUERY_IDS_TTL
+        global _CACHED_GUEST_TOKEN, _CACHED_GUEST_TOKEN_AT
 
-        if not self._guest_token:
-            act = self._client.post(
-                f"{API_BASE}/1.1/guest/activate.json",
-                headers={"authorization": WEB_BEARER},
-            )
-            if act.status_code != 200:
-                raise RuntimeError(f"X guest activate HTTP {act.status_code}")
-            tok = (act.json() or {}).get("guest_token")
-            if not tok:
-                raise RuntimeError("X guest activate 响应缺少 guest_token")
+        with _CACHE_LOCK:
+            now = time.monotonic()
+            if _CACHED_QUERY_IDS is not None and (now - _CACHED_QUERY_IDS_AT) < _CACHED_QUERY_IDS_TTL:
+                qids = dict(_CACHED_QUERY_IDS)
+            else:
+                ids = dict(FALLBACK_IDS)
+                ttl = _QUERY_IDS_FAIL_BACKOFF
+                try:
+                    with make_http_client(use_proxy=True, timeout=4.0) as client:
+                        resp = client.get(GQL_IDS_URL, timeout=4.0)
+                    if resp.status_code == 200:
+                        gql = (resp.json() or {}).get("graphql") or {}
+                        updated = False
+                        for op in list(ids.keys()):
+                            qid = (gql.get(op) or {}).get("queryId")
+                            if qid:
+                                ids[op] = qid
+                                updated = True
+                        if updated:
+                            ttl = _QUERY_IDS_TTL
+                except Exception:
+                    pass
+                _CACHED_QUERY_IDS = dict(ids)
+                _CACHED_QUERY_IDS_AT = time.monotonic()
+                _CACHED_QUERY_IDS_TTL = ttl
+                qids = ids
+
+            now = time.monotonic()
+            if (
+                not force_token_refresh
+                and _CACHED_GUEST_TOKEN
+                and (now - _CACHED_GUEST_TOKEN_AT) < _GUEST_TOKEN_TTL
+            ):
+                tok = _CACHED_GUEST_TOKEN
+            else:
+                with make_http_client(use_proxy=True, timeout=15.0) as client:
+                    act = client.post(
+                        f"{API_BASE}/1.1/guest/activate.json",
+                        headers={"authorization": WEB_BEARER},
+                    )
+                if act.status_code != 200:
+                    raise RuntimeError(f"X guest activate HTTP {act.status_code}")
+                tok = (act.json() or {}).get("guest_token")
+                if not tok:
+                    raise RuntimeError("X guest activate 响应缺少 guest_token")
+                _CACHED_GUEST_TOKEN = tok
+                _CACHED_GUEST_TOKEN_AT = time.monotonic()
+
+            self._query_ids = qids
             self._guest_token = tok
 
         headers = {
             "authorization": WEB_BEARER,
             "content-type": "application/json",
-            "x-guest-token": self._guest_token,
+            "x-guest-token": tok,
             "x-twitter-active-user": "yes",
             "x-twitter-client-language": "en",
         }
-        return self._query_ids, headers
+        return qids, headers
 
-    def fetch_user(self, username: str, count: int = 20) -> list[FetchedArticle]:
+    def fetch_user(
+        self,
+        username: str,
+        count: int = 20,
+        *,
+        max_age_days: int = 0,
+    ) -> list[FetchedArticle]:
         user = username.lstrip("@").strip()
         if not user:
             raise ValueError("X 用户名不能为空")
-        qids, headers = self._ensure_ready()
+        limit = max(1, int(count or 20))
+        qids, headers = self._ensure_ready(force_token_refresh=False)
 
-        u_resp = self._client.get(
-            f"{API_BASE}/graphql/{qids['UserByScreenName']}/UserByScreenName",
-            headers=headers,
-            params={
+        with make_http_client(use_proxy=True, timeout=20.0) as client:
+            u_params = {
                 "variables": json.dumps(
                     {"screen_name": user, "withSafetyModeUserFields": True},
                     separators=(",", ":"),
                 ),
                 "features": json.dumps(GQL_FEATURE_USER, separators=(",", ":")),
-            },
-        )
-        if u_resp.status_code != 200:
-            raise RuntimeError(f"UserByScreenName(@{user}) HTTP {u_resp.status_code}")
-        u_data = u_resp.json()
-        rest_id = (((u_data.get("data") or {}).get("user") or {}).get("result") or {}).get("rest_id")
-        if not rest_id:
-            raise RuntimeError(f"未找到 X 用户 @{user} 的 rest_id")
-
-        diags: list[str] = []
-        for op in ("UserOriginalsTimeline", "UserTweets"):
-            variables = {
-                "userId": rest_id,
-                "count": count,
-                "includePromotedContent": False,
-                "withQuickPromoteEligibilityTweetFields": True,
-                "withVoice": True,
-                "withV2Timeline": True,
             }
-            resp = self._client.get(
-                f"{API_BASE}/graphql/{qids[op]}/{op}",
+            u_resp = client.get(
+                f"{API_BASE}/graphql/{qids['UserByScreenName']}/UserByScreenName",
                 headers=headers,
-                params={
-                    "variables": json.dumps(variables, separators=(",", ":")),
-                    "features": json.dumps(GQL_FEATURE_FEED, separators=(",", ":")),
-                    "fieldToggles": json.dumps(ARTICLE_TOGGLES, separators=(",", ":")),
-                },
+                params=u_params,
             )
-            if resp.status_code != 200:
-                diags.append(f"{op}: HTTP {resp.status_code}")
-                continue
-            payload = resp.json()
-            items = _parse_timeline(payload, user)
-            if items:
-                return items
-            diags.append(f"{op}: 空结果")
+            if u_resp.status_code in (401, 403):
+                qids, headers = self._ensure_ready(force_token_refresh=True)
+                u_resp = client.get(
+                    f"{API_BASE}/graphql/{qids['UserByScreenName']}/UserByScreenName",
+                    headers=headers,
+                    params=u_params,
+                )
+            if u_resp.status_code != 200:
+                raise RuntimeError(f"UserByScreenName(@{user}) HTTP {u_resp.status_code}")
+            u_data = u_resp.json()
+            rest_id = (((u_data.get("data") or {}).get("user") or {}).get("result") or {}).get("rest_id")
+            if not rest_id:
+                raise RuntimeError(f"未找到 X 用户 @{user} 的 rest_id")
+
+            diags: list[str] = []
+            for op in ("UserOriginalsTimeline", "UserTweets"):
+                variables = {
+                    "userId": rest_id,
+                    "count": max(limit, 20),
+                    "includePromotedContent": False,
+                    "withQuickPromoteEligibilityTweetFields": True,
+                    "withVoice": True,
+                    "withV2Timeline": True,
+                }
+                resp = client.get(
+                    f"{API_BASE}/graphql/{qids[op]}/{op}",
+                    headers=headers,
+                    params={
+                        "variables": json.dumps(variables, separators=(",", ":")),
+                        "features": json.dumps(GQL_FEATURE_FEED, separators=(",", ":")),
+                        "fieldToggles": json.dumps(ARTICLE_TOGGLES, separators=(",", ":")),
+                    },
+                )
+                if resp.status_code != 200:
+                    diags.append(f"{op}: HTTP {resp.status_code}")
+                    continue
+                payload = resp.json()
+                raw_items = _parse_timeline(payload, user)
+                if raw_items:
+                    return filter_articles_by_age(raw_items, max_age_days)[:limit]
+                diags.append(f"{op}: 空结果")
         raise RuntimeError(f"@{user} 时间线提取失败: {'; '.join(diags)}")

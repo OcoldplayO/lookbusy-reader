@@ -102,6 +102,7 @@ const WriterSkin: React.FC<SkinProps> = ({
   search,
   aliasMode,
   syncingNonWechat,
+  syncProgressText,
   rssSyncText,
   wxSyncText,
   availableSkins,
@@ -216,10 +217,13 @@ const WriterSkin: React.FC<SkinProps> = ({
             </button>
             <button
               type="button"
-              className="wr-qa-btn"
-              title="刷新博客与 X"
-              aria-label="刷新博客与 X"
-              disabled={syncingNonWechat}
+              className={`wr-qa-btn ${syncingNonWechat ? 'active' : ''}`}
+              title={
+                syncingNonWechat
+                  ? `同步进行中（${syncProgressText || '刷新中…'}），点击查看进度详情`
+                  : '刷新博客与 X'
+              }
+              aria-label={syncingNonWechat ? '查看同步进度' : '刷新博客与 X'}
               onClick={onSyncNonWechat}
             >
               <IconRefresh size="sm" className={syncingNonWechat ? 'spin' : ''} />
